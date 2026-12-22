@@ -1,5 +1,24 @@
 import AppKit
 final class Editor: NSTextView, @MainActor NSTextStorageDelegate {
+    var onFiles:(([URL])->Void)?
+    static func fileURLs(_ board:NSPasteboard)->[URL] {
+        board.readObjects(forClasses:[NSURL.self],options:[.urlReadingFileURLsOnly:true]) as? [URL] ?? []
+    }
+    override func draggingEntered(_ sender:NSDraggingInfo)->NSDragOperation {
+        sender.draggingPasteboard.types?.contains(.fileURL)==true ? .copy:super.draggingEntered(sender)
+    }
+    override func draggingUpdated(_ sender:NSDraggingInfo)->NSDragOperation {
+        sender.draggingPasteboard.types?.contains(.fileURL)==true ? .copy:super.draggingUpdated(sender)
+    }
+    override func prepareForDragOperation(_ sender:NSDraggingInfo)->Bool {
+        sender.draggingPasteboard.types?.contains(.fileURL)==true || super.prepareForDragOperation(sender)
+    }
+    override func performDragOperation(_ sender:NSDraggingInfo)->Bool {
+        let files=Self.fileURLs(sender.draggingPasteboard)
+        guard !files.isEmpty else{return super.performDragOperation(sender)}
+        onFiles?(files)
+        return true
+    }
     private var secondary=[NSValue]()
     var editRanges:[NSValue] {
         get {

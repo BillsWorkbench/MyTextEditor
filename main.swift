@@ -57,6 +57,27 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
     var recent:[String] {get{prefs.stringArray(forKey:"recent") ?? []} set{prefs.set(newValue,forKey:"recent")}}
     var checking=false
     var wrap:Bool {!prefs.bool(forKey:"nowrap")}
+    private var ready=false
+    private var pending=[URL]()
+    func application(_ application:NSApplication,open urls:[URL]){
+        receive(urls)
+    }
+    @objc func openSelection(_ board:NSPasteboard,userData:String?,error:AutoreleasingUnsafeMutablePointer<NSString?>){
+        receive(Editor.fileURLs(board))
+    }
+    func receive(_ urls:[URL]){
+        guard ready else {pending.append(contentsOf:urls);return}
+        for url in urls where url.isFileURL {
+            let file=url.standardizedFileURL
+            var directory:ObjCBool=false
+            if FileManager.default.fileExists(atPath:file.path,isDirectory:&directory),directory.boolValue {
+                pin(file)
+            } else {open(file)}
+        }
+        w.makeKeyAndOrderFront(nil)
+        w.makeFirstResponder(e)
+        NSApp.activate()
+    }
     func applicationDidFinishLaunching(_ notification:Notification){
         prefs.register(defaults:["size":14,"spaces":4])
         w.delegate=self
@@ -89,6 +110,9 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
         }
         if pages.isEmpty {newFile()}
         else {show(pages[min(pages.count-1,max(0,prefs.integer(forKey:"active")))])}
+        ready=true
+        NSApp.servicesProvider=self
+        if !pending.isEmpty {receive(pending);pending.removeAll()}
         w.makeKeyAndOrderFront(nil)
         NSApp.activate()
         w.displayIfNeeded()
@@ -181,6 +205,9 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
         panel.canChooseFiles=false
         panel.prompt="Open Folder"
         guard panel.runModal() == .OK,let folder=panel.url else{return}
+        pin(folder)
+    }
+    func pin(_ folder:URL){
         prefs.set(folder,forKey:"projectFolder")
         prefs.set(false,forKey:"hideTree")
         sidebar.pinned=folder
@@ -236,6 +263,8 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
         page.e.setSelectedRange(NSRange(location:min(d.pos,page.e.textStorage!.length),length:0))
         detect(page)
         page.e.delegate=self
+        page.e.onFiles={[weak self] urls in self?.receive(urls)}
+        page.e.registerForDraggedTypes([.fileURL,.string])
         page.e.onCursors={[weak self] in self?.refresh()}
         page.tools.onChange={[weak self,weak page] in
             guard let self,let page else{return}
@@ -263,7 +292,7 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
         if a.runModal() == .OK {for u in a.urls {open(u)}}
     }
     func open(_ u:URL,reload:Bool=false){
-        if !reload,let page=pages.first(where:{$0.url==u}) {show(page);return}
+        if !reload,let page=pages.first(where:{$0.url?.standardizedFileURL.path==u.standardizedFileURL.path}) {show(page);return}
         do {
             let data=try Data(contentsOf:u)
             var enc=String.Encoding.utf8

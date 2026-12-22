@@ -1,9 +1,157 @@
-<plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>com.billsworkbench.MyTextEditor</string>
-<key>CFBundleIconFile</key><string>AppIcon.icns</string>
-<key>CFBundleName</key><string>MyTextEditor</string>
-<key>CFBundleExecutable</key><string>MyTextEditor</string>
-<key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>13</string>
-<key>CFBundleShortVersionString</key><string>1.0.0</string>
-<key>CFBundleGetInfoString</key><string>1.0.0 RC1</string></dict></plist>
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>com.billsworkbench.MyTextEditor</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon.icns</string>
+	<key>CFBundleName</key>
+	<string>MyTextEditor</string>
+	<key>CFBundleExecutable</key>
+	<string>MyTextEditor</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleVersion</key>
+	<string>14</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0.0</string>
+	<key>CFBundleGetInfoString</key>
+	<string>1.0.0 RC2</string>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Text and source files</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.plain-text</string>
+				<string>public.source-code</string>
+				<string>public.script</string>
+				<string>public.shell-script</string>
+				<string>public.python-script</string>
+				<string>public.swift-source</string>
+				<string>public.c-source</string>
+				<string>public.c-header</string>
+				<string>public.c-plus-plus-source</string>
+				<string>public.c-plus-plus-header</string>
+				<string>public.html</string>
+				<string>public.css</string>
+				<string>public.xml</string>
+				<string>public.json</string>
+				<string>public.yaml</string>
+				<string>public.comma-separated-values-text</string>
+				<string>public.php-script</string>
+				<string>com.netscape.javascript</string>
+				<string>net.daringfireball.markdown</string>
+				<string>org.typescriptlang.typescript</string>
+				<string>com.microsoft.powershell-script</string>
+				<string>public.log</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Additional text formats</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>CFBundleTypeExtensions</key>
+			<array>
+				<string>txt</string>
+				<string>log</string>
+				<string>text</string>
+				<string>md</string>
+				<string>markdown</string>
+				<string>mdown</string>
+				<string>mkd</string>
+				<string>mkdn</string>
+				<string>mdx</string>
+				<string>html</string>
+				<string>htm</string>
+				<string>css</string>
+				<string>js</string>
+				<string>jsx</string>
+				<string>ts</string>
+				<string>tsx</string>
+				<string>php</string>
+				<string>phtml</string>
+				<string>swift</string>
+				<string>py</string>
+				<string>c</string>
+				<string>cpp</string>
+				<string>cc</string>
+				<string>cxx</string>
+				<string>h</string>
+				<string>hpp</string>
+				<string>ino</string>
+				<string>sh</string>
+				<string>bash</string>
+				<string>zsh</string>
+				<string>ps1</string>
+				<string>psm1</string>
+				<string>psd1</string>
+				<string>bat</string>
+				<string>cmd</string>
+				<string>ini</string>
+				<string>conf</string>
+				<string>yaml</string>
+				<string>yml</string>
+				<string>toml</string>
+				<string>env</string>
+				<string>json</string>
+				<string>xml</string>
+				<string>csv</string>
+				<string>sql</string>
+				<string>lsp</string>
+				<string>scr</string>
+				<string>dcl</string>
+				<string>lua</string>
+				<string>vb</string>
+				<string>bas</string>
+				<string>vba</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Folder</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.folder</string>
+			</array>
+		</dict>
+	</array>
+	<key>NSServices</key>
+	<array>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>Open in MyTextEditor</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>openSelection</string>
+			<key>NSPortName</key>
+			<string>MyTextEditor</string>
+			<key>NSSendFileTypes</key>
+			<array>
+				<string>public.folder</string>
+				<string>public.plain-text</string>
+				<string>public.source-code</string>
+			</array>
+			<key>NSSendTypes</key>
+			<array>
+				<string>public.file-url</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>
