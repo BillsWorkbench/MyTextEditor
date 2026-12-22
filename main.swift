@@ -74,6 +74,7 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
         status.font = .monospacedDigitSystemFont(ofSize:12,weight:.medium)
         status.textColor = .secondaryLabelColor
         status.lineBreakMode = .byTruncatingTail
+        sidebar.isOpen={[weak self] url in self?.pages.contains{$0.url==url} == true}
         sidebar.onOpen={[weak self] u in self?.open(u)}
         for v in [strip,host,status,sidebar] as [NSView] {w.contentView!.addSubview(v)}
         host.addSubview(gutter)
@@ -113,9 +114,11 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
         preview.isHidden = !p.previewing
         if p.previewing {preview.frame=NSRect(x:split,y:0,width:total-split,height:h)}
         gutter.editor=e
-        gutter.frame=NSRect(x:split-58,y:0,width:58,height:h)
+        gutter.isHidden=["md","markdown","mdown","mkd","mkdn","mdx"].contains(e.language)
+        let margin:CGFloat=gutter.isHidden ? 0:58
+        gutter.frame=NSRect(x:0,y:0,width:margin,height:h)
         gutter.needsDisplay=true
-        p.sc.frame=NSRect(x:0,y:0,width:split-58,height:h)
+        p.sc.frame=NSRect(x:margin,y:0,width:split-margin,height:h)
         e.minSize = .zero
         p.sc.hasHorizontalScroller = !wrap
         e.isHorizontallyResizable = !wrap
@@ -128,6 +131,7 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
         e.minSize=NSSize(width:width,height:host.bounds.height)
     }
     func buttons(){
+        sidebar.edited=Set(pages.compactMap{$0.dirty ? $0.url?.standardizedFileURL:nil})
         for v in tabs.arrangedSubviews {tabs.removeArrangedSubview(v);v.removeFromSuperview()}
         var x:CGFloat=0,selected=NSRect.zero
         for (i,page) in pages.enumerated(){
@@ -276,6 +280,16 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
         }catch {NSApp.presentError(error)}
     }
     @objc func save(){if let u=p.url {write(u)} else {saveAs()}}
+    @objc func saveAll(){
+        guard let original=p else{return}
+        for page in pages where page.dirty {
+            show(page)
+            save()
+            if page.dirty {snapshot();return}
+        }
+        show(original)
+        snapshot()
+    }
     @objc func saveAs(){
         let a=NSSavePanel();a.nameFieldStringValue=p.url?.lastPathComponent ?? "Untitled.txt"
         if a.runModal() == .OK,let u=a.url {write(u)}
@@ -429,9 +443,11 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
         file.addItem(withTitle:"Open Recent",action:nil,keyEquivalent:"").submenu=rec
         for path in recent {add(rec,path,"",#selector(recentFile(_:)),self);rec.items.last?.representedObject=path}
         add(file,"Save","s",#selector(save),self)
+        add(file,"Save All","s",#selector(saveAll),self,0,[.command,.option])
         add(file,"Save As…","s",#selector(saveAs),self,0,[.command,.shift])
         add(file,"Close Tab","w",#selector(closeTab),self)
         add(file,"Reopen Closed Tab","t",#selector(reopen),self,0,[.command,.shift])
+        sidebar.installMenu(file)
         let edit=menu("Edit")
         for (name,key,action) in [("Undo","z","undo:"),("Redo","Z","redo:"),("Cut","x","cut:"),("Copy","c","copy:"),("Paste","v","paste:"),("Select All","a","selectAll:")] {
             add(edit,name,key.lowercased(),NSSelectorFromString(action),nil,0,key=="Z" ? [.command,.shift]:.command)

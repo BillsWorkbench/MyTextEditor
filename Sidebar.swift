@@ -1,7 +1,7 @@
 import AppKit
 
 @MainActor
-final class Sidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate {
+final class Sidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, NSUserInterfaceValidations {
     var onOpen: ((URL) -> Void)?
 
     private struct Entry: Sendable {
@@ -27,6 +27,49 @@ final class Sidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate {
     }
 
     private let tree = NSOutlineView()
+    var edited=Set<URL>() {
+        didSet {
+            let changed=edited.symmetricDifference(oldValue)
+            guard !changed.isEmpty else{return}
+            let rows=tree.rows(in:tree.visibleRect)
+            for row in rows.location..<rows.upperBound {
+                guard let node=tree.item(atRow:row) as? Node,
+                      let url=node.entry?.url.standardizedFileURL,changed.contains(url),
+                      let cell=tree.view(atColumn:0,row:row,makeIfNecessary:false) as? NSTableCellView else{continue}
+                style(cell,node)
+            }
+        }
+    }
+    private func style(_ cell:NSTableCellView,_ node:Node){
+        let bold=node.entry.map{!$0.folder && edited.contains($0.url.standardizedFileURL)} ?? false
+        cell.textField?.font = .systemFont(ofSize:NSFont.systemFontSize,weight:bold ? .bold:.regular)
+    }
+    func installMenu(_ file:NSMenu){
+        guard let copy=file.copy() as? NSMenu else{return}
+        for item in copy.items where ["Save","Save As…","Close Tab"].contains(item.title){
+            item.representedObject=item.action.map(NSStringFromSelector)
+            item.target=self
+            item.action=#selector(fileAction(_:))
+        }
+        tree.menu=copy
+    }
+    @objc private func fileAction(_ item:NSMenuItem){
+        guard let name=item.representedObject as? String else{return}
+        if tree.clickedRow>=0,let node=tree.item(atRow:tree.clickedRow) as? Node,
+           let entry=node.entry,!entry.folder {
+            guard edited.contains(entry.url.standardizedFileURL) || entry.url==current || isOpen?(entry.url)==true else {return}
+            onOpen?(entry.url)
+        }
+        NSApp.sendAction(NSSelectorFromString(name),to:NSApp.delegate,from:item)
+    }
+    var isOpen:((URL)->Bool)?
+    @objc func validateUserInterfaceItem(_ item:NSValidatedUserInterfaceItem)->Bool{
+        if item.action == #selector(fileAction(_:)),tree.clickedRow>=0,
+           let entry=(tree.item(atRow:tree.clickedRow) as? Node)?.entry {
+            return !entry.folder && isOpen?(entry.url)==true
+        }
+        return true
+    }
     private var root: Node?
     private var current: URL?
     private var generation = 0
@@ -179,6 +222,7 @@ final class Sidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate {
             cell.imageView = icon
             cell.textField = label
         }
+        style(cell,node)
         cell.textField?.stringValue = node.title
         cell.textField?.textColor = node.entry == nil ? .secondaryLabelColor : .labelColor
         cell.imageView?.image = node.entry.flatMap {
