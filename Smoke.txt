@@ -69,6 +69,20 @@ let output=try String(contentsOf:md,encoding:.utf8)
 let script=try String(contentsOf:file,encoding:.utf8)
 precondition(!ps.dirty && !c.p.dirty && output=="# Sample" && script.hasPrefix("Aone") && c.sidebar.edited.isEmpty)
 c.show(ps)
+c.newFile()
+c.e.insertText("first",replacementRange:NSRange(location:0,length:0))
+c.newFile()
+c.e.insertText("second",replacementRange:NSRange(location:0,length:0))
+let before=c.pages.count
+var prompts=0
+c.closeAllTabs {prompts+=1;return prompts==1}
+precondition(prompts==2 && c.pages.count==before && c.e.string=="second")
+c.closeAllTabs {true}
+precondition(c.pages.count==1 && c.e.string.isEmpty && !c.p.dirty)
+c.reopen()
+precondition(c.p.url==md)
+c.closeAll()
+precondition(c.pages.count==1 && c.p.url==nil)
 print("Checks passed")
 for mb in [1,10,100] {
     let sample=String(repeating:String(repeating:"x",count:99)+"\n",count:mb*10000)

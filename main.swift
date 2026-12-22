@@ -338,6 +338,20 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
         default:return false
         }
     }
+    @objc func closeAll(){
+        closeAllTabs { self.canClose() }
+    }
+    func closeAllTabs(confirm:()->Bool){
+        // Defer removing tabs until every prompt has completed.
+        for page in pages where page.dirty {
+            show(page)
+            guard confirm() else{return}
+        }
+        closed.append(contentsOf:pages.filter{!$0.dirty && $0.url != nil}.map{$0.draft()})
+        pages.removeAll()
+        newFile()
+        snapshot()
+    }
     @objc func closeTab(){
         guard canClose(),let i=pages.firstIndex(where:{$0===p}) else{return}
         if !p.dirty {closed.append(p.draft())}
@@ -446,6 +460,7 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
         add(file,"Save All","s",#selector(saveAll),self,0,[.command,.option])
         add(file,"Save As…","s",#selector(saveAs),self,0,[.command,.shift])
         add(file,"Close Tab","w",#selector(closeTab),self)
+        add(file,"Close All","w",#selector(closeAll),self,0,[.command,.option])
         add(file,"Reopen Closed Tab","t",#selector(reopen),self,0,[.command,.shift])
         sidebar.installMenu(file)
         let edit=menu("Edit")
