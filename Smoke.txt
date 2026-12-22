@@ -10,6 +10,17 @@ editor.occurrences()
 precondition(editor.selectedRanges.count==2)
 editor.insertText("fox",replacementRange:NSRange(location:NSNotFound,length:0))
 precondition(editor.string=="fox dog fox catch\nnew")
+@MainActor func press(_ key:String,_ code:UInt16){
+    let ev=NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:[],timestamp:0,windowNumber:c.w.windowNumber,context:nil,characters:key,charactersIgnoringModifiers:key,isARepeat:false,keyCode:code)!
+    editor.keyDown(with:ev)
+}
+press("s",1);press("t",17)
+precondition(editor.string=="foxst dog foxst catch\nnew")
+press("\u{7f}",51)
+precondition(editor.string=="foxs dog foxs catch\nnew")
+c.p.decor.togglePreview?()
+precondition(!c.preview.isHidden && (c.preview.documentView as! NSTextView).string.contains("foxs dog"))
+c.p.decor.togglePreview?()
 c.newFile()
 c.e.language="ps1"
 c.e.insertText("one\ntwo",replacementRange:NSRange(location:0,length:0))

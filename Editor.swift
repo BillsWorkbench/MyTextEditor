@@ -1,5 +1,24 @@
 import AppKit
 final class Editor: NSTextView, @MainActor NSTextStorageDelegate {
+    private var secondary=[NSValue]()
+    var editRanges:[NSValue] {
+        get {
+            if secondary.count>1 && secondary.first?.rangeValue==selectedRange() && secondary.last!.rangeValue.upperBound<=textStorage!.length {return secondary}
+            return selectedRanges
+        }
+        set {
+            secondary=[]
+            guard let first=newValue.first else{return}
+            if newValue.count>1 && newValue.contains(where:{$0.rangeValue.length==0}){
+                selectedRanges=[first]
+                secondary=newValue
+            } else {selectedRanges=newValue}
+            needsDisplay=true
+            onCursors?()
+        }
+    }
+    var onCursors:(()->Void)?
+    func clearCursors(){secondary=[];needsDisplay=true}
     var starts = [0]
     var indent: String = "    "
     var language: String = ""
@@ -35,6 +54,7 @@ final class Editor: NSTextView, @MainActor NSTextStorageDelegate {
     func textStorage(_ storage: NSTextStorage, didProcessEditing mask: NSTextStorageEditActions,
                      range edited: NSRange, changeInLength delta: Int) {
         guard mask.contains(.editedCharacters) else { return }
+        clearCursors()
         matches.removeAll()
         // Recheck the preceding CR in case this edit created or split CRLF.
         let from = max(0, edited.location - 1)
@@ -52,19 +72,19 @@ final class Editor: NSTextView, @MainActor NSTextStorageDelegate {
         super.didChangeText()
         window?.isDocumentEdited = true
     }
-    override func draw(_ rect:NSRect) {
+    override func draw(_ rect:NSRect){
         super.draw(rect)
-        guard let lm = layoutManager, let tc = textContainer else {return}
-        let origin = textContainerOrigin
-        let visible = lm.characterRange(forGlyphRange:lm.glyphRange(forBoundingRect:rect.offsetBy(dx:-origin.x,dy:-origin.y),in:tc),actualGlyphRange:nil)
-        let attrs:[NSAttributedString.Key:Any] = [.font:NSFont.monospacedDigitSystemFont(ofSize:11,weight:.regular),.foregroundColor:NSColor.secondaryLabelColor]
-        for i in row(visible.location)..<starts.count {
-            let p = starts[i]
-            if p < visible.location {continue}
-            if p > visible.upperBound {break}
-            let y = p == textStorage!.length ? lm.extraLineFragmentRect.minY : lm.lineFragmentRect(forGlyphAt:lm.glyphIndexForCharacter(at:p),effectiveRange:nil).minY
-            let n = String(i+1) as NSString
-            n.draw(at:NSPoint(x:58-n.size(withAttributes:attrs).width,y:y+origin.y+2),withAttributes:attrs)
+        guard editRanges.count>1,let lm=layoutManager,let tc=textContainer else{return}
+        let visible=lm.characterRange(forGlyphRange:lm.glyphRange(forBoundingRect:visibleRect.offsetBy(dx:-textContainerOrigin.x,dy:-textContainerOrigin.y),in:tc),actualGlyphRange:nil)
+        NSColor.systemBlue.setFill()
+        for v in editRanges {
+            let x=v.rangeValue.upperBound
+            if x<visible.location || x>visible.upperBound {continue}
+            let box=firstRect(forCharacterRange:NSRange(location:x,length:0),actualRange:nil)
+            if let w=window,box.height>0 {
+                let local=convert(w.convertFromScreen(box),from:nil)
+                NSRect(x:local.minX,y:local.minY,width:1.6,height:local.height).fill()
+            }
         }
     }
     func refreshMatches() {
@@ -79,10 +99,10 @@ final class Editor: NSTextView, @MainActor NSTextStorageDelegate {
     }
     @objc func occurrences() {
         refreshMatches()
-        if !matches.isEmpty { selectedRanges = matches.map { NSValue(range: $0) } }
+        if !matches.isEmpty { editRanges = matches.map { NSValue(range: $0) } }
     }
     override func insertText(_ value: Any, replacementRange: NSRange) {
-        let ranges = selectedRanges
+        let ranges = editRanges
         guard ranges.count > 1, let text = value as? String,
               replacementRange.location == NSNotFound || replacementRange == selectedRange(),
               let storage = textStorage else {
@@ -94,15 +114,15 @@ final class Editor: NSTextView, @MainActor NSTextStorageDelegate {
         for item in ranges.reversed() {storage.replaceCharacters(in:item.rangeValue,with:text)}
         storage.endEditing()
         var delta = 0
-        selectedRanges = ranges.map {
+        didChangeText()
+        editRanges = ranges.map {
             let r = $0.rangeValue
             delta += text.utf16.count - r.length
             return NSValue(range:NSRange(location:r.upperBound+delta,length:0))
         }
-        didChangeText()
     }
     override func insertTab(_ sender: Any?) {
-        if selectedRanges.allSatisfy({ $0.rangeValue.length == 0 }) {
+        if editRanges.allSatisfy({ $0.rangeValue.length == 0 }) {
             insertText(indent, replacementRange: NSRange(location: NSNotFound, length: 0))
         } else { lines(false) }
     }
@@ -140,7 +160,7 @@ final class Editor: NSTextView, @MainActor NSTextStorageDelegate {
     }
 
     private func lines(_ remove: Bool?) {
-        guard selectedRanges.count == 1 else { NSSound.beep(); return }
+        guard editRanges.count == 1 else { NSSound.beep(); return }
         let s = string as NSString
         let selection = selectedRange()
         let first = row(selection.location)
@@ -205,8 +225,40 @@ final class Editor: NSTextView, @MainActor NSTextStorageDelegate {
     override func keyDown(with event:NSEvent){
         let key=event.characters ?? ""
         let r=selectedRange(),s=string as NSString
-        if event.keyCode==53 && selectedRanges.count>1 {setSelectedRange(r);return}
-        if selectedRanges.count==1 && event.modifierFlags.intersection([.command,.control,.option]).isEmpty {
+        if editRanges.count>1 && event.modifierFlags.intersection([.command,.control,.option]).isEmpty {
+            if event.keyCode==123 || event.keyCode==124 {
+                let right=event.keyCode==124
+                editRanges=editRanges.map {
+                    let range=$0.rangeValue
+                    var x=right ? range.upperBound:range.location
+                    if range.length==0 {
+                        if right && x<s.length {x=s.rangeOfComposedCharacterSequence(at:x).upperBound}
+                        if !right && x>0 {x=s.rangeOfComposedCharacterSequence(at:x-1).location}
+                    }
+                    return NSValue(range:NSRange(location:x,length:0))
+                }
+                needsDisplay=true
+                return
+            }
+            if event.keyCode==51 || event.keyCode==117 {
+                let back=event.keyCode==51
+                let spans=editRanges.map { v -> NSValue in
+                    let a=v.rangeValue
+                    if a.length>0 {return v}
+                    let x=a.location-(back ? 1:0)
+                    return x>=0 && x<s.length ? NSValue(range:s.rangeOfComposedCharacterSequence(at:x)):v
+                }
+                editRanges=spans
+                insertText("",replacementRange:NSRange(location:NSNotFound,length:0))
+                return
+            }
+            if let scalar=key.unicodeScalars.first,scalar.value>=32,scalar.value<0xf700 || scalar.value>0xf8ff {
+                insertText(key,replacementRange:NSRange(location:NSNotFound,length:0))
+                return
+            }
+        }
+        if event.keyCode==53 && editRanges.count>1 {editRanges=[NSValue(range:r)];return}
+        if editRanges.count==1 && event.modifierFlags.intersection([.command,.control,.option]).isEmpty {
             if r.length==0 && r.location<s.length && pairs.values.contains(key) && s.substring(with:NSRange(location:r.location,length:1))==key {
                 setSelectedRange(NSRange(location:r.location+1,length:0));return
             }
@@ -215,11 +267,12 @@ final class Editor: NSTextView, @MainActor NSTextStorageDelegate {
                 setSelectedRange(NSRange(location:r.location+1,length:r.length));return
             }
         }
+        if !event.modifierFlags.contains(.command) {clearCursors()}
         super.keyDown(with:event)
     }
     override func deleteBackward(_ sender:Any?){
         let r=selectedRange(),s=string as NSString
-        if selectedRanges.count==1 && r.length==0 && r.location>0 && r.location<s.length &&
+        if editRanges.count==1 && r.length==0 && r.location>0 && r.location<s.length &&
             pairs[s.substring(with:NSRange(location:r.location-1,length:1))]==s.substring(with:NSRange(location:r.location,length:1)){
             insertText("",replacementRange:NSRange(location:r.location-1,length:2));return
         }
@@ -238,7 +291,7 @@ final class Editor: NSTextView, @MainActor NSTextStorageDelegate {
             if let n=Int(marker.dropLast()),n<Int.max {head+="\(n+1). "} else {head+=marker+" "}
         }
         insertText(head+tail,replacementRange:NSRange(location:NSNotFound,length:0))
-        if !tail.isEmpty && selectedRanges.count==1 {setSelectedRange(NSRange(location:r.location+head.utf16.count,length:0))}
+        if !tail.isEmpty && editRanges.count==1 {setSelectedRange(NSRange(location:r.location+head.utf16.count,length:0))}
     }
     func span(_ i:Int)->NSRange{
         let a = starts[i]
@@ -250,7 +303,7 @@ final class Editor: NSTextView, @MainActor NSTextStorageDelegate {
         return NSRange(location:a,length:max(0,b-a))
     }
     override func mouseDown(with event:NSEvent){
-        guard event.modifierFlags.contains(.option),let w=window else {super.mouseDown(with:event);return}
+        guard event.modifierFlags.contains(.option),let w=window else {clearCursors();super.mouseDown(with:event);onCursors?();return}
         w.makeFirstResponder(self)
         let a=characterIndexForInsertion(at:convert(event.locationInWindow,from:nil))
         let i=row(a),col=a-starts[i]
@@ -261,7 +314,7 @@ final class Editor: NSTextView, @MainActor NSTextStorageDelegate {
             _=autoscroll(with:ev)
             let b=characterIndexForInsertion(at:convert(ev.locationInWindow,from:nil))
             let j=row(b),c=b-starts[j]
-            selectedRanges=(min(i,j)...max(i,j)).map{
+            editRanges=(min(i,j)...max(i,j)).map{
                 let line=span($0)
                 let x=min(line.length,min(c,col)),y=min(line.length,max(c,col))
                 return NSValue(range:NSRange(location:line.location+x,length:y-x))
@@ -270,10 +323,10 @@ final class Editor: NSTextView, @MainActor NSTextStorageDelegate {
         if !dragged {addCursor(NSRange(location:a,length:0))}
     }
     func addCursor(_ r:NSRange){
-        var all=selectedRanges.map{$0.rangeValue}
+        var all=editRanges.map{$0.rangeValue}
         guard !all.contains(where:{$0.location<=r.upperBound && r.location<=$0.upperBound}) else{return}
         all.append(r)
-        selectedRanges=all.sorted{$0.location<$1.location}.map{NSValue(range:$0)}
+        editRanges=all.sorted{$0.location<$1.location}.map{NSValue(range:$0)}
         scrollRangeToVisible(r)
     }
     @objc func command(_ item:NSMenuItem){
@@ -282,11 +335,11 @@ final class Editor: NSTextView, @MainActor NSTextStorageDelegate {
         switch item.tag {
         case 1:
             if r.length==0 {selectWord(nil);return}
-            let end=selectedRanges.last!.rangeValue.upperBound
+            let end=editRanges.last!.rangeValue.upperBound
             let hit=s.range(of:s.substring(with:r),options:[],range:NSRange(location:end,length:s.length-end))
             if hit.location != NSNotFound {addCursor(hit)}
         case 2,3:
-            let p=(item.tag==2 ? selectedRanges.first! : selectedRanges.last!).rangeValue.location
+            let p=(item.tag==2 ? editRanges.first! : editRanges.last!).rangeValue.location
             let k=row(p)+(item.tag==2 ? -1 : 1)
             if starts.indices.contains(k){addCursor(NSRange(location:starts[k]+min(span(k).length,p-starts[row(p)]),length:0))}
         case 4:

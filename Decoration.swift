@@ -25,7 +25,7 @@ import AppKit
     private var matches: [NSRange] = []
     private var options = [true, true, false, false, true, true]
     private var rendering = false
-    private var previewWindow: NSWindow?
+    var togglePreview:(()->Void)?
 
     init(_ e: NSTextView) { editor = e }
 
@@ -43,7 +43,7 @@ import AppKit
     }
 
     @objc private func choose(_ sender: NSMenuItem) {
-        if sender.tag == options.count { preview(); return }
+        if sender.tag == options.count { togglePreview?(); return }
         options[sender.tag].toggle()
         sender.state = options[sender.tag] ? .on : .off
         refresh(language: language, matches: matches)
@@ -220,14 +220,8 @@ import AppKit
         return regex
     }
 
-    private func preview() {
+    func render(into view:NSTextView) {
         guard let e = editor else { return }
-        let window = previewWindow ?? NSWindow(contentRect: NSRect(x: 0, y: 0, width: 680, height: 760),
-            styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: true)
-        window.isReleasedWhenClosed = false
-        window.title = "Markdown Preview"
-        let scroll = NSTextView.scrollableTextView()
-        guard let view = scroll.documentView as? NSTextView else { return }
         view.isEditable = false
         view.textContainerInset = NSSize(width: 26, height: 24)
         let result = NSMutableAttributedString()
@@ -258,9 +252,5 @@ import AppKit
             result.append(NSAttributedString(string: "\n"))
         }
         view.textStorage?.setAttributedString(result)
-        window.contentView = scroll
-        if previewWindow == nil { window.center() }
-        previewWindow = window
-        window.makeKeyAndOrderFront(nil)
     }
 }

@@ -10,6 +10,7 @@ struct Draft:Codable {
 }
 func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate}
 @MainActor final class Page {
+    var previewing=false
     let e=Editor(frame:.zero),sc=NSScrollView(),undo=UndoManager()
     lazy var tools=TextTools(e)
     lazy var decor=Decoration(e)
@@ -28,7 +29,7 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
         e.isVerticallyResizable = true
         e.autoresizingMask = [.width]
         e.textContainer?.widthTracksTextView = true
-        e.textContainerInset = NSSize(width:60,height:14)
+        e.textContainerInset = NSSize(width:14,height:14)
         e.font = .monospacedSystemFont(ofSize:14,weight:.regular)
         e.isRichText = false
         e.importsGraphics = false
@@ -46,6 +47,7 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
 }
 @MainActor final class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate,NSTextViewDelegate {
     let w=NSWindow(contentRect:NSRect(x:0,y:0,width:1070,height:720),styleMask:[.titled,.closable,.resizable,.miniaturizable],backing:.buffered,defer:false)
+    let gutter=Gutter(),preview=NSTextView.scrollableTextView()
     let sidebar=Sidebar(frame:.zero),tabs=NSStackView(),strip=NSScrollView(),host=NSView(),status=NSTextField(labelWithString:"")
     var pages=[Page](),closed=[Draft]()
     var p:Page!
@@ -74,6 +76,12 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
         status.lineBreakMode = .byTruncatingTail
         sidebar.onOpen={[weak self] u in self?.open(u)}
         for v in [strip,host,status,sidebar] as [NSView] {w.contentView!.addSubview(v)}
+        host.addSubview(gutter)
+        host.addSubview(preview)
+        preview.isHidden=true
+        preview.hasVerticalScroller=true
+        preview.borderType = .lineBorder
+        sidebar.pinned=prefs.url(forKey:"projectFolder")
         layout()
         if !prefs.bool(forKey:"forget"),let data=try? Data(contentsOf:session),let list=try? JSONDecoder().decode([Draft].self,from:data) {
             for d in list {restore(d)}
@@ -91,22 +99,31 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
         let b=w.contentView!.bounds
         let side:CGFloat=prefs.bool(forKey:"hideTree") ? 0:232
         sidebar.isHidden=side==0
-        if side>0 {sidebar.frame=NSRect(x:b.width-side,y:0,width:side,height:b.height)}
-        strip.frame=NSRect(x:8,y:b.height-36,width:b.width-side-16,height:34)
-        status.frame=NSRect(x:14,y:5,width:b.width-side-20,height:18)
-        host.frame=NSRect(x:0,y:28,width:b.width-side,height:b.height-66)
+        if side>0 {sidebar.frame=NSRect(x:0,y:0,width:side,height:b.height)}
+        strip.frame=NSRect(x:side+8,y:b.height-36,width:b.width-side-16,height:34)
+        status.frame=NSRect(x:side+14,y:5,width:b.width-side-20,height:18)
+        host.frame=NSRect(x:side,y:28,width:b.width-side,height:b.height-66)
         if p != nil {configure()}
     }
     func windowDidResize(_ n:Notification){layout()}
     func configure(){
-        p.sc.frame=host.bounds
+        let total=host.bounds.width
+        let split=p.previewing ? floor(total*0.52):total
+        let h=host.bounds.height
+        preview.isHidden = !p.previewing
+        if p.previewing {preview.frame=NSRect(x:split,y:0,width:total-split,height:h)}
+        gutter.editor=e
+        gutter.frame=NSRect(x:split-58,y:0,width:58,height:h)
+        gutter.needsDisplay=true
+        p.sc.frame=NSRect(x:0,y:0,width:split-58,height:h)
+        e.minSize = .zero
         p.sc.hasHorizontalScroller = !wrap
         e.isHorizontallyResizable = !wrap
         e.autoresizingMask=wrap ? [.width]:[]
         e.textContainer?.widthTracksTextView=wrap
         let width=max(100,p.sc.contentSize.width)
         e.setFrameSize(NSSize(width:width,height:max(e.frame.height,host.bounds.height)))
-        e.textContainer?.containerSize=NSSize(width:wrap ? width-120:10000000,height:100000000)
+        e.textContainer?.containerSize=NSSize(width:wrap ? width-28:10000000,height:100000000)
         e.sizeToFit()
         e.minSize=NSSize(width:width,height:host.bounds.height)
     }
@@ -120,10 +137,26 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
             b.toolTip=page.url?.path
             if page===p {b.bezelColor = .systemBlue}
             b.sizeToFit()
-            let width=b.frame.width
+            let close=NSButton(title:"×",target:self,action:#selector(closeNamed(_:)))
+            close.isBordered=false
+            close.font = .systemFont(ofSize:17,weight:.medium)
+            close.tag=i
+            close.toolTip="Close "+page.name
+            close.setAccessibilityLabel("Close "+page.name)
+            let group=NSStackView(views:[b,close])
+            group.spacing=0
+            group.edgeInsets=NSEdgeInsets(top:1,left:7,bottom:1,right:8)
+            group.wantsLayer=true
+            group.layer?.cornerRadius=11
+            let active=page===p
+            group.layer?.backgroundColor=(active ? NSColor.systemBlue:NSColor.controlColor).cgColor
+            b.isBordered=false
+            b.contentTintColor=active ? .white:.labelColor
+            close.contentTintColor=b.contentTintColor
+            let width=group.fittingSize.width
             if page===p {selected=NSRect(x:x,y:0,width:width,height:28)}
             x+=width+3
-            tabs.addArrangedSubview(b)
+            tabs.addArrangedSubview(group)
         }
         tabs.frame=NSRect(x:0,y:0,width:x,height:30)
         tabs.scrollToVisible(selected)
@@ -131,15 +164,54 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
         w.representedURL=p.url
         w.isDocumentEdited=p.dirty
     }
+    @objc func closeNamed(_ sender:NSButton){
+        guard pages.indices.contains(sender.tag) else{return}
+        let original=p
+        show(pages[sender.tag])
+        closeTab()
+        if let original,pages.contains(where:{$0===original}) {show(original)}
+    }
+    @objc func openFolder(){
+        let panel=NSOpenPanel()
+        panel.canChooseDirectories=true
+        panel.canChooseFiles=false
+        panel.prompt="Open Folder"
+        guard panel.runModal() == .OK,let folder=panel.url else{return}
+        prefs.set(folder,forKey:"projectFolder")
+        prefs.set(false,forKey:"hideTree")
+        sidebar.pinned=folder
+        sidebar.follow(p.url)
+        layout()
+    }
+    @objc func followFile(){
+        prefs.removeObject(forKey:"projectFolder")
+        sidebar.pinned=nil
+        sidebar.follow(p.url)
+    }
+    @objc func renderPreview(){
+        guard p.previewing,let view=preview.documentView as? NSTextView else{return}
+        let pos=preview.contentView.bounds.origin
+        p.decor.render(into:view)
+        preview.contentView.scroll(to:pos)
+        preview.reflectScrolledClipView(preview.contentView)
+    }
     @objc func choose(_ sender:NSButton){show(pages[sender.tag])}
     func show(_ page:Page){
         p?.sc.removeFromSuperview()
         p=page
+        page.decor.togglePreview={[weak self] in
+            guard let self else{return}
+            self.p.previewing.toggle()
+            self.configure()
+            self.renderPreview()
+            self.w.makeFirstResponder(self.e)
+        }
         host.addSubview(p.sc)
         configure()
         buttons()
         menus()
         sidebar.follow(p.url)
+        renderPreview()
         w.makeFirstResponder(e)
         refresh()
         schedule()
@@ -160,6 +232,7 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
         page.e.setSelectedRange(NSRange(location:min(d.pos,page.e.textStorage!.length),length:0))
         detect(page)
         page.e.delegate=self
+        page.e.onCursors={[weak self] in self?.refresh()}
         page.tools.onChange={[weak self,weak page] in
             guard let self,let page else{return}
             page.dirty=true
@@ -197,7 +270,7 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
             let ending=raw.contains("\r\n") ? "\r\n" : raw.contains("\r") ? "\r":"\n"
             let text=raw.replacingOccurrences(of:"\r\n",with:"\n").replacingOccurrences(of:"\r",with:"\n")
             recent=Array(([u.path]+recent.filter{$0 != u.path}).prefix(12))
-            if reload {p.e.string=text;p.undo.removeAllActions();p.tools.encoding=enc;p.tools.newline=ending;p.date=stamp(u);detect(p)}
+            if reload {p.e.string=text;p.undo.removeAllActions();p.tools.encoding=enc;p.tools.newline=ending;p.date=stamp(u);detect(p);renderPreview()}
             else {restore(Draft(url:u,text:text,encoding:enc.rawValue,newline:ending,stamp:stamp(u)))}
             p.dirty=false;buttons();refresh();schedule()
         }catch {NSApp.presentError(error)}
@@ -269,6 +342,10 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
     }
     func textDidChange(_ n:Notification){
         guard let view=n.object as? Editor,let page=pages.first(where:{$0.e===view}) else{return}
+        if page===p && page.previewing {
+            NSObject.cancelPreviousPerformRequests(withTarget:self,selector:#selector(renderPreview),object:nil)
+            perform(#selector(renderPreview),with:nil,afterDelay:0.16)
+        }
         let first = !page.dirty
         page.dirty=true
         if page===p {if first {buttons()};refresh()}
@@ -278,6 +355,7 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
     @objc func scrolled(){if p != nil {decorate()}}
     var busy=false
     func decorate(){
+        gutter.needsDisplay=true
         guard !busy else{return}
         busy=true;defer{busy=false}
         p.decor.refresh(language:e.language,matches:e.matches)
@@ -285,11 +363,11 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
     func refresh(){
         guard p != nil else{return}
         let r=e.selectedRange(),i=e.row(r.location)
-        if r.length>0 && r.length<=256 && e.selectedRanges.count==1 {e.refreshMatches()} else {e.matches=[]}
+        if r.length>0 && r.length<=256 && e.editRanges.count==1 {e.refreshMatches()} else {e.matches=[]}
         let t=p.tools
         let end=t.newline=="\n" ? "LF":t.newline=="\r" ? "CR":"CRLF"
         let indent=t.indent=="\t" ? "Tabs":"Spaces \(t.indent.count)"
-        let count=e.selectedRanges.count
+        let count=e.editRanges.count
         let selection=count>1 ? "\(count) cursors":"\(r.length) selected   \(e.matches.count) matches"
         status.stringValue="Ln \(i+1), Col \(r.location-e.starts[i]+1)     \(selection)     \(indent)     \(t.encodingLabel)     \(end)     \(e.language.isEmpty ? "Plain Text":e.language.uppercased())"
         decorate()
@@ -345,6 +423,8 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
         let file=menu("File")
         add(file,"New Tab","n",#selector(newFile),self)
         add(file,"Open…","o",#selector(loadFile),self)
+        add(file,"Open Folder…","o",#selector(openFolder),self,0,[.command,.shift])
+        add(file,"Follow Current File’s Folder","",#selector(followFile),self)
         let rec=NSMenu(title:"Open Recent")
         file.addItem(withTitle:"Open Recent",action:nil,keyEquivalent:"").submenu=rec
         for path in recent {add(rec,path,"",#selector(recentFile(_:)),self);rec.items.last?.representedObject=path}

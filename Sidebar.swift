@@ -44,7 +44,7 @@ final class Sidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate {
         tree.dataSource = self
         tree.delegate = self
         tree.target = self
-        tree.doubleAction = #selector(activateRow)
+        tree.action = #selector(activateRow)
         tree.setAccessibilityLabel("Document folder")
 
         let scroll = NSScrollView(frame: bounds)
@@ -58,9 +58,10 @@ final class Sidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    var pinned:URL?
     func follow(_ file: URL?) {
         current = file
-        let parent = file?.deletingLastPathComponent()
+        let parent = pinned ?? file?.deletingLastPathComponent()
         if let root, root.entry?.url == parent {
             tree.expandItem(root)
             selectCurrent()

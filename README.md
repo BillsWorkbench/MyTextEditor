@@ -1,15 +1,15 @@
 # MyTextEditor
 
-Lightweight native macOS plain-text editor in Swift 6 and AppKit. Local beta 0.9.
+Lightweight native macOS plain-text editor in Swift 6 and AppKit. Local beta 0.9.1.
 
 Run `sh build.sh` with Xcode installed, then open MyTextEditor.app. Run `sh preview.sh` after building to package a separate beta bundle. Both builds use the same draft location, so run one 0.9 instance at a time. Run `sh test.sh` in a Mac desktop session for editing and synthetic layout checks. Timings exclude disk reads and process startup.
 
 ## Quick start
 
-- Command-N opens a tab. Command-O opens files. Double-click a file in the right tree to open it. Command-B hides the tree.
+- Command-N opens a tab. Command-O opens files. Single-click a file in the left tree to open it. Command-Shift-O pins a folder. File → Follow Current File’s Folder resumes automatic browsing. Command-B hides the tree.
 - Select a word, then Command-Shift-L to edit every match. Command-D adds the next match. Option-click adds cursors. Option-drag selects a column. Escape returns to one cursor.
 - Tab and Shift-Tab adjust selected lines. Command-/ toggles comments. See Code for line commands.
-- Edit includes regex replacement, transforms, encoding and line endings. View includes syntax colors, invisible characters, zoom and Markdown preview.
+- Edit includes regex replacement, transforms, encoding and line endings. View includes syntax colors, invisible characters, zoom and live split Markdown preview (Command-Shift-V).
 - Quit preserves drafts by default. Command-W closes a tab and prompts for unsaved changes. Settings controls session recovery and indentation.
 
 ## Beta limitations
