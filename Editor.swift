@@ -91,8 +91,13 @@ final class Editor: NSTextView, @MainActor NSTextStorageDelegate {
         matches.removeAll()
         let s = string as NSString
         let r = selectedRange()
-        guard r.length > 0 else {return}
-        let pattern = "(?<!\\w)" + NSRegularExpression.escapedPattern(for:s.substring(with:r)) + "(?!\\w)"
+        guard r.length > 0, r.location != NSNotFound, r.upperBound <= s.length else {return}
+        // AppKit may select a whitespace run when opening the contextual menu.
+        let selection = s.substring(with:r)
+        guard selection.unicodeScalars.contains(where: {
+            !$0.properties.isWhitespace && !$0.properties.isDefaultIgnorableCodePoint && !CharacterSet.controlCharacters.contains($0)
+        }) else {return}
+        let pattern = "(?<!\\w)" + NSRegularExpression.escapedPattern(for:selection) + "(?!\\w)"
         guard let re = try? NSRegularExpression(pattern:pattern) else {return}
         let hits = re.matches(in:string,range:NSRange(location:0,length:s.length))
         matches = hits.map { $0.range }

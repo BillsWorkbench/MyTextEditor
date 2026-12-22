@@ -3,6 +3,18 @@ c.prefs.set(false,forKey:"forget")
 try? FileManager.default.removeItem(at:c.session)
 c.applicationDidFinishLaunching(Notification(name:NSApplication.didFinishLaunchingNotification))
 let editor=c.e
+for blank in [" ", "    ", "\t", "\n", "\u{00a0}", "\u{200b}", " \t\n"] {
+    editor.string="word "+blank+" word "+blank
+    editor.setSelectedRange(NSRange(location:0,length:4))
+    editor.refreshMatches()
+    precondition(editor.matches.count==2)
+    editor.setSelectedRange(NSRange(location:5,length:blank.utf16.count))
+    precondition(editor.matches.isEmpty)
+    editor.occurrences()
+    precondition(editor.matches.isEmpty && editor.editRanges.count==1)
+}
+editor.string=""
+editor.setSelectedRange(NSRange(location:0,length:0))
 editor.insertText("cat dog cat catch\nnew",replacementRange:NSRange(location:0,length:0))
 precondition(editor.starts == [0,18])
 editor.setSelectedRange(NSRange(location:0,length:3))
