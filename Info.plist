@@ -13,11 +13,11 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleVersion</key>
-	<string>14</string>
+	<string>15</string>
 	<key>CFBundleShortVersionString</key>
 	<string>1.0.0</string>
 	<key>CFBundleGetInfoString</key>
-	<string>1.0.0 RC2</string>
+	<string>1.0.0 RC3</string>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>

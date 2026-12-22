@@ -23,7 +23,7 @@ import AppKit
     private var previous = NSRange()
     private var language = ""
     private var matches: [NSRange] = []
-    private var options = [true, true, false, false, true, true]
+    private var options = [true, true, false, false, true, true, true, false]
     private var rendering = false
     var togglePreview:(()->Void)?
 
@@ -32,9 +32,9 @@ import AppKit
     func addMenu(_ menu: NSMenu) {
         for (i, title) in ["Syntax Highlighting", "Matching Brackets", "Show Invisible Characters",
                            "Highlight Non-ASCII", "Highlight Occurrences", "Show Scrollbar Matches",
-                           "Markdown Preview"].enumerated() {
+                           "Highlight Current Line", "Highlight Trailing Whitespace", "Markdown Preview"].enumerated() {
             let item = menu.addItem(withTitle: title, action: #selector(choose(_:)),
-                                    keyEquivalent: i == 6 ? "v" : i == 2 ? "i" : "")
+                                    keyEquivalent: i == 8 ? "v" : i == 2 ? "i" : "")
             item.target = self
             item.tag = i
             item.keyEquivalentModifierMask = [.command, .shift]
@@ -119,6 +119,22 @@ import AppKit
             }
         }
         let base = visible.location
+        if options[6],e.selectedRange().length==0,e.selectedRange().location<n {
+            mark(source.lineRange(for:e.selectedRange()),NSColor.systemBlue.withAlphaComponent(0.055))
+        }
+        if options[7] {
+            var end=visible.location
+            while end<visible.upperBound {
+                let c=source.character(at:end)
+                if c==32 || c==9 {
+                    let start=end
+                    repeat {end+=1} while end<visible.upperBound && [32,9].contains(source.character(at:end))
+                    if end==n || [10,13].contains(source.character(at:end)) {
+                        mark(NSRange(location:start,length:end-start),NSColor.systemOrange.withAlphaComponent(0.27))
+                    }
+                } else {end+=1}
+            }
+        }
         if options[0], let regex = grammar() {
             let colors: [NSColor] = [.systemGreen, .systemRed, .systemPurple, .systemBlue, .systemOrange]
             for token in regex.matches(in: slice, range: NSRange(location: 0, length: text.length)) {

@@ -140,8 +140,8 @@ import AppKit
             let trailing = input.hasSuffix("\n")
             if trailing { lines.removeLast() }
             switch op {
-            case .ascending: lines.sort()
-            case .descending: lines.sort(by: >)
+            case .ascending: lines.sort { $0.localizedStandardCompare($1) == .orderedAscending }
+            case .descending: lines.sort { $0.localizedStandardCompare($1) == .orderedDescending }
             case .unique:
                 var seen = Set<String>()
                 lines = lines.filter { seen.insert($0).inserted }

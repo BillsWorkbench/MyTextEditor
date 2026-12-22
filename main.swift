@@ -7,17 +7,25 @@ struct Draft:Codable {
     var newline="\n"
     var stamp:Date?
     var pos=0
+    var pinned:Bool?,preview:Bool?,y:Double?
 }
 func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate}
 @MainActor final class Page {
-    var previewing=false
+    var pinned=false,previewing=false
+    var dismissed:Date?
+    var counts="",revision=0
+    var shortName:String {
+        guard url==nil else{return name}
+        let first=String(e.string.prefix(36).prefix{!$0.isNewline}).trimmingCharacters(in:.whitespaces)
+        return first.isEmpty ? name:first
+    }
     let e=Editor(frame:.zero),sc=NSScrollView(),undo=UndoManager()
     lazy var tools=TextTools(e)
     lazy var decor=Decoration(e)
     var url:URL?,date:Date?,dirty=false
     var name:String {url?.lastPathComponent ?? "Untitled"}
     func draft()->Draft {
-        Draft(url:url,text:dirty || url==nil ? e.string:nil,encoding:tools.encoding.rawValue,newline:tools.newline,stamp:date,pos:e.selectedRange().location)
+        Draft(url:url,text:dirty || url==nil ? e.string:nil,encoding:tools.encoding.rawValue,newline:tools.newline,stamp:date,pos:e.selectedRange().location,pinned:pinned,preview:previewing,y:sc.contentView.bounds.minY)
     }
     init(){
         sc.frame=NSRect(x:0,y:0,width:760,height:540)
@@ -55,7 +63,8 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
     let prefs=UserDefaults.standard
     var session:URL {FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("MyTextEditor/session.json")}
     var recent:[String] {get{prefs.stringArray(forKey:"recent") ?? []} set{prefs.set(newValue,forKey:"recent")}}
-    var checking=false
+    let sideHandle=Divider(),splitHandle=Divider(),extras=Extras(),search=SearchWindows()
+    var checking=false,syncing=false
     var wrap:Bool {!prefs.bool(forKey:"nowrap")}
     private var ready=false
     private var pending=[URL]()
@@ -103,9 +112,14 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
         preview.isHidden=true
         preview.hasVerticalScroller=true
         preview.borderType = .lineBorder
+        setupWorkspace()
         sidebar.pinned=prefs.url(forKey:"projectFolder")
         layout()
-        if !prefs.bool(forKey:"forget"),let data=try? Data(contentsOf:session),let list=try? JSONDecoder().decode([Draft].self,from:data) {
+        let readSession:(URL)->[Draft]? = {url in
+            guard let data=try? Data(contentsOf:url) else{return nil}
+            return try? JSONDecoder().decode([Draft].self,from:data)
+        }
+        if !prefs.bool(forKey:"forget"),let list=readSession(session) ?? readSession(session.appendingPathExtension("backup")) {
             for d in list {restore(d)}
         }
         if pages.isEmpty {newFile()}
@@ -122,7 +136,9 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
     }
     func layout(){
         let b=w.contentView!.bounds
-        let side:CGFloat=prefs.bool(forKey:"hideTree") ? 0:232
+        let side:CGFloat=prefs.bool(forKey:"hideTree") ? 0:min(b.width-380,max(140,prefs.double(forKey:"sidebarWidth")==0 ? 232:prefs.double(forKey:"sidebarWidth")))
+        sideHandle.frame=NSRect(x:side-3,y:0,width:7,height:b.height)
+        sideHandle.isHidden=side==0
         sidebar.isHidden=side==0
         if side>0 {sidebar.frame=NSRect(x:0,y:0,width:side,height:b.height)}
         strip.frame=NSRect(x:side+8,y:b.height-36,width:b.width-side-16,height:34)
@@ -133,7 +149,11 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
     func windowDidResize(_ n:Notification){layout()}
     func configure(){
         let total=host.bounds.width
-        let split=p.previewing ? floor(total*0.52):total
+        let ratio=prefs.double(forKey:"fraction")
+        let split=p.previewing ? min(total-150,max(210,floor(total*(ratio==0 ? 0.52:ratio)))):total
+        splitHandle.isHidden = !p.previewing
+        splitHandle.frame=NSRect(x:split-3,y:0,width:7,height:host.bounds.height)
+
         let h=host.bounds.height
         preview.isHidden = !p.previewing
         if p.previewing {preview.frame=NSRect(x:split,y:0,width:total-split,height:h)}
@@ -154,15 +174,18 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
         e.sizeToFit()
         e.minSize=NSSize(width:width,height:host.bounds.height)
     }
+    var lastTabName=""
     func buttons(){
+        lastTabName=p.shortName
         sidebar.edited=Set(pages.compactMap{$0.dirty ? $0.url?.standardizedFileURL:nil})
         for v in tabs.arrangedSubviews {tabs.removeArrangedSubview(v);v.removeFromSuperview()}
         var x:CGFloat=0,selected=NSRect.zero
         for (i,page) in pages.enumerated(){
-            let b=NSButton(title:(page.dirty ? "●  ":"")+page.name,target:self,action:#selector(choose(_:)))
+            let b=NSButton(title:(page.pinned ? "◆ ":"")+(page.dirty ? "●  ":"")+page.shortName,target:self,action:#selector(choose(_:)))
             b.bezelStyle = .rounded
             b.tag=i
             b.toolTip=page.url?.path
+            b.menu=tabMenu(page)
             if page===p {b.bezelColor = .systemBlue}
             b.sizeToFit()
             let close=NSButton(title:"×",target:self,action:#selector(closeNamed(_:)))
@@ -224,32 +247,52 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
         let pos=preview.contentView.bounds.origin
         p.decor.render(into:view)
         preview.contentView.scroll(to:pos)
+        sync(p.sc,preview)
         preview.reflectScrolledClipView(preview.contentView)
     }
     @objc func choose(_ sender:NSButton){show(pages[sender.tag])}
     func show(_ page:Page){
+        if let old=p,old !== page {remember(old)}
         p?.sc.removeFromSuperview()
         p=page
         page.decor.togglePreview={[weak self] in
             guard let self else{return}
             self.p.previewing.toggle()
+            self.schedule()
             self.configure()
             self.renderPreview()
             self.w.makeFirstResponder(self.e)
         }
-        host.addSubview(p.sc)
+        host.addSubview(p.sc,positioned:.below,relativeTo:splitHandle)
         configure()
         buttons()
         menus()
         sidebar.follow(p.url)
         renderPreview()
+        if page.counts.isEmpty {countText()}
         w.makeFirstResponder(e)
         refresh()
         schedule()
     }
     func undoManager(for view:NSTextView)->UndoManager? {pages.first{$0.e===view}?.undo}
     func restore(_ d:Draft){
-        if d.text==nil,let u=d.url {open(u);return}
+        if d.text==nil,let u=d.url {
+            if u.path.hasPrefix("/Volumes/") || u.path.hasPrefix("/Network/") {
+                Task {
+                    let loaded=await Task.detached(priority:.utility){Self.readFile(u)}.value
+                    guard var loaded,!pages.contains(where:{$0.url==u}) else{return}
+                    let active=p
+                    loaded.pos=d.pos;loaded.y=d.y;loaded.preview=d.preview;loaded.pinned=d.pinned
+                    restore(loaded)
+                    p.dirty=false
+                    if let active {show(active)}
+                }
+            } else {
+                open(u)
+                if let page=p,page.url==u {position(page,d)}
+            }
+            return
+        }
         let page=Page()
         pages.append(page)
         page.url=d.url
@@ -274,6 +317,7 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
         }
         NotificationCenter.default.addObserver(self,selector:#selector(scrolled),name:NSView.boundsDidChangeNotification,object:page.sc.contentView)
         show(page)
+        if d.preview==true || d.y != nil || d.pinned==true {position(page,d)}
     }
     func detect(_ page:Page){
         var indent=String(repeating:" ",count:prefs.integer(forKey:"spaces"))
@@ -293,6 +337,27 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
     }
     func open(_ u:URL,reload:Bool=false){
         if !reload,let page=pages.first(where:{$0.url?.standardizedFileURL.path==u.standardizedFileURL.path}) {show(page);return}
+        guard var draft=Self.readFile(u),let text=draft.text else{return}
+        recent=Array(([u.path]+recent.filter{$0 != u.path}).prefix(12))
+        if reload {
+            let prior=p.draft()
+            p.e.string=text
+            p.undo.removeAllActions()
+            p.tools.encoding=String.Encoding(rawValue:draft.encoding)
+            p.tools.newline=draft.newline
+            p.date=draft.stamp
+            p.dismissed=nil
+            p.revision+=1
+            detect(p);position(p,prior);countText()
+        } else {
+            if let location=prefs.dictionary(forKey:"locations")?[u.path] as? [Double],location.count==3 {
+                draft.pos=Int(location[0]);draft.y=location[1];draft.preview=location[2]==1
+            }
+            restore(draft)
+        }
+        p.dirty=false;buttons();refresh();schedule()
+    }
+    nonisolated static func readFile(_ u:URL)->Draft? {
         do {
             let data=try Data(contentsOf:u)
             var enc=String.Encoding.utf8
@@ -302,11 +367,8 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
             guard let raw=String(data:data,encoding:enc) else {throw CocoaError(.fileReadInapplicableStringEncoding)}
             let ending=raw.contains("\r\n") ? "\r\n" : raw.contains("\r") ? "\r":"\n"
             let text=raw.replacingOccurrences(of:"\r\n",with:"\n").replacingOccurrences(of:"\r",with:"\n")
-            recent=Array(([u.path]+recent.filter{$0 != u.path}).prefix(12))
-            if reload {p.e.string=text;p.undo.removeAllActions();p.tools.encoding=enc;p.tools.newline=ending;p.date=stamp(u);detect(p);renderPreview()}
-            else {restore(Draft(url:u,text:text,encoding:enc.rawValue,newline:ending,stamp:stamp(u)))}
-            p.dirty=false;buttons();refresh();schedule()
-        }catch {NSApp.presentError(error)}
+            return Draft(url:u,text:text,encoding:enc.rawValue,newline:ending,stamp:stamp(u))
+        }catch{return nil}
     }
     @objc func save(){if let u=p.url {write(u)} else {saveAs()}}
     @objc func saveAll(){
@@ -335,18 +397,12 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
             let value=e.string.replacingOccurrences(of:"\n",with:p.tools.newline)
             guard let data=value.data(using:p.tools.encoding) else {throw CocoaError(.fileWriteInapplicableStringEncoding)}
             try data.write(to:u,options:.atomic)
-            p.url=u;p.date=stamp(u);p.dirty=false;e.language=u.pathExtension.lowercased()
+            p.url=u;p.date=stamp(u);p.dismissed=nil;p.dirty=false;e.language=u.pathExtension.lowercased()
             recent=Array(([u.path]+recent.filter{$0 != u.path}).prefix(12))
             show(p)
         }catch {NSApp.presentError(error)}
     }
     func applicationDidBecomeActive(_ n:Notification){checkDisk()}
-    func checkDisk(){
-        guard !checking,let page=p,let u=page.url,stamp(u) != page.date else{return}
-        checking=true;defer{checking=false}
-        if !page.dirty && stamp(u) != nil {open(u,reload:true)}
-        else if ask("The disk copy of \(page.name) changed.",["Keep Editor Copy","Reload from Disk"])==1 {open(u,reload:true)}
-    }
     func schedule(){
         NSObject.cancelPreviousPerformRequests(withTarget:self,selector:#selector(snapshot),object:nil)
         perform(#selector(snapshot),with:nil,afterDelay:0.8)
@@ -355,6 +411,11 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
         do{
             try FileManager.default.createDirectory(at:session.deletingLastPathComponent(),withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
             let list=prefs.bool(forKey:"forget") ? [] : pages.map{$0.draft()}
+            let backup=session.appendingPathExtension("backup")
+            if prefs.bool(forKey:"forget") {try? FileManager.default.removeItem(at:backup)}
+            else if let previous=try? Data(contentsOf:session),(try? JSONDecoder().decode([Draft].self,from:previous)) != nil {
+                try? previous.write(to:backup,options:.atomic)
+            }
             try JSONEncoder().encode(list).write(to:session,options:.atomic)
             prefs.set(pages.firstIndex{$0===p} ?? 0,forKey:"active")
         }catch{status.stringValue="Session backup failed • "+error.localizedDescription}
@@ -370,19 +431,23 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
     @objc func closeAll(){
         closeAllTabs { self.canClose() }
     }
-    func closeAllTabs(confirm:()->Bool){
-        // Defer removing tabs until every prompt has completed.
-        for page in pages where page.dirty {
+    func closeAllTabs(keeping:Page?=nil,confirm:()->Bool){
+        let targets=pages.filter{!$0.pinned && $0 !== keeping}
+        for page in targets where page.dirty {
             show(page)
             guard confirm() else{return}
         }
-        closed.append(contentsOf:pages.filter{!$0.dirty && $0.url != nil}.map{$0.draft()})
-        pages.removeAll()
-        newFile()
+        for page in targets {
+            remember(page)
+            if !page.dirty && page.url != nil {closed.append(page.draft())}
+        }
+        pages.removeAll{!$0.pinned && $0 !== keeping}
+        if let next=keeping ?? pages.first {show(next)} else {newFile()}
         snapshot()
     }
     @objc func closeTab(){
         guard canClose(),let i=pages.firstIndex(where:{$0===p}) else{return}
+        remember(p)
         if !p.dirty {closed.append(p.draft())}
         pages.remove(at:i)
         if pages.isEmpty {newFile()}else{show(pages[min(i,pages.count-1)])}
@@ -403,13 +468,17 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
             NSObject.cancelPreviousPerformRequests(withTarget:self,selector:#selector(renderPreview),object:nil)
             perform(#selector(renderPreview),with:nil,afterDelay:0.16)
         }
+        page.revision+=1
+        page.counts=""
+        NSObject.cancelPreviousPerformRequests(withTarget:self,selector:#selector(countText),object:nil)
+        perform(#selector(countText),with:nil,afterDelay:0.3)
         let first = !page.dirty
         page.dirty=true
-        if page===p {if first {buttons()};refresh()}
+        if page===p {if first || (page.url==nil && page.shortName != lastTabName) {buttons()};refresh()}
         schedule()
     }
     func textViewDidChangeSelection(_ n:Notification){if let v=n.object as? Editor,v===p?.e {refresh()}}
-    @objc func scrolled(){if p != nil {decorate()}}
+    @objc func scrolled(){if let page=p {decorate();sync(page.sc,preview)}}
     var busy=false
     func decorate(){
         gutter.needsDisplay=true
@@ -427,6 +496,7 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
         let count=e.editRanges.count
         let selection=count>1 ? "\(count) cursors":"\(r.length) selected   \(e.matches.count) matches"
         status.stringValue="Ln \(i+1), Col \(r.location-e.starts[i]+1)     \(selection)     \(indent)     \(t.encodingLabel)     \(end)     \(e.language.isEmpty ? "Plain Text":e.language.uppercased())"
+        status.stringValue+="     "+p.counts
         decorate()
     }
     @objc func recentFile(_ item:NSMenuItem){if let path=item.representedObject as? String {open(URL(fileURLWithPath:path))}}
@@ -496,7 +566,11 @@ func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModific
         for (name,key,action) in [("Undo","z","undo:"),("Redo","Z","redo:"),("Cut","x","cut:"),("Copy","c","copy:"),("Paste","v","paste:"),("Select All","a","selectAll:")] {
             add(edit,name,key.lowercased(),NSSelectorFromString(action),nil,0,key=="Z" ? [.command,.shift]:.command)
         }
+        extras.addMenu(app,edit:edit,editor:e)
+        add(edit,"Find in Folder…","f",#selector(findFolder),self,0,[.command,.shift])
+        add(edit,"Compare Files…","",#selector(compareFiles),self)
         p.tools.addMenu(edit)
+        bar.addItem(withTitle:"Tab",action:nil,keyEquivalent:"").submenu=tabMenu(p)
         let code=menu("Code")
         add(code,"Select All Occurrences","l",#selector(Editor.occurrences),e,0,[.command,.shift])
         add(code,"Toggle Line Comment","/",#selector(Editor.comment),e)

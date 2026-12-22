@@ -286,7 +286,17 @@ final class Editor: NSTextView, @MainActor NSTextStorageDelegate {
             if r.length==0 && r.location<s.length && pairs.values.contains(key) && s.substring(with:NSRange(location:r.location,length:1))==key {
                 setSelectedRange(NSRange(location:r.location+1,length:0));return
             }
-            if let end=pairs[key], !(key=="'" && r.location>0 && s.character(at:r.location-1)>64 && r.length==0) {
+            if key=="'",r.length==0 {
+                let start=starts[row(r.location)]
+                let prefix=s.substring(with:NSRange(location:start,length:r.location-start))
+                let opener=prefix.last.map{$0.isWhitespace || "=([{,:;!&|+*<>?".contains($0)} ?? true
+                let inside=prefix.filter{$0=="'"}.count % 2 == 1
+                if !opener || inside {
+                    insertText(key,replacementRange:r)
+                    return
+                }
+            }
+            if let end=pairs[key] {
                 insertText(key+s.substring(with:r)+end,replacementRange:r)
                 setSelectedRange(NSRange(location:r.location+1,length:r.length));return
             }

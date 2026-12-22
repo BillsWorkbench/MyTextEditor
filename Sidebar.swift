@@ -1,7 +1,7 @@
 import AppKit
 
 @MainActor
-final class Sidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, NSUserInterfaceValidations {
+final class Sidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, NSUserInterfaceValidations, NSMenuDelegate {
     var onOpen: ((URL) -> Void)?
 
     private struct Entry: Sendable {
@@ -44,6 +44,196 @@ final class Sidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, NSU
         let bold=node.entry.map{!$0.folder && edited.contains($0.url.standardizedFileURL)} ?? false
         cell.textField?.font = .systemFont(ofSize:NSFont.systemFontSize,weight:bold ? .bold:.regular)
     }
+    var onMove: ((URL, URL?) -> Void)?
+    var folderURL: URL? { root?.entry?.url }
+
+    private var showHidden = false
+    private var filter = ""
+    private var contextEntry: Entry?
+    private var canModifyEntry: Bool { !placeholder && contextEntry != nil && contextEntry?.url != folderURL }
+    private var placeholder = false
+    private var restoreExpansion = Set<URL>()
+
+    private enum Command: String, CaseIterable {
+        case newFile = "New File…", newFolder = "New Folder…"
+        case rename = "Rename…", duplicate = "Duplicate", trash = "Move to Trash…"
+        case refresh = "Refresh", collapse = "Collapse All"
+        case hidden = "Show Hidden Files", filter = "Filter by Name…"
+        case reveal = "Reveal in Finder", path = "Copy Full Path", name = "Copy Filename"
+    }
+
+    private func addFolderMenu(to menu: NSMenu) {
+        menu.delegate = self
+        var index = 0
+        for command in Command.allCases {
+            if [.rename, .refresh, .reveal].contains(command) {
+                menu.insertItem(.separator(), at: index)
+                index += 1
+            }
+            let item = NSMenuItem(title: command.rawValue, action: #selector(folderAction(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = command.rawValue
+            menu.insertItem(item, at: index)
+            index += 1
+        }
+        menu.insertItem(.separator(), at: index)
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        // Keep the target stable if a directory finishes loading during menu tracking.
+        let row = tree.clickedRow
+        placeholder = false
+        if row < 0 {
+            contextEntry = root?.entry
+        } else if let node = tree.item(atRow: row) as? Node {
+            // Empty and loading rows belong to their containing folder.
+            contextEntry = node.entry ?? (tree.parent(forItem: node) as? Node)?.entry
+            placeholder = node.entry == nil
+        } else {
+            contextEntry = nil
+        }
+        for item in menu.items {
+            switch command(for: item) {
+            case .hidden: item.state = showHidden ? .on : .off
+            case .filter: item.state = filter.isEmpty ? .off : .on
+            default: break
+            }
+        }
+    }
+
+    private func command(for item: NSMenuItem) -> Command? {
+        guard item.action == #selector(folderAction(_:)), let value = item.representedObject as? String else { return nil }
+        return Command(rawValue: value)
+    }
+
+    private func prompt(_ title: String, initial: String, filtering: Bool = false) -> String? {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = filtering ? "Match filenames in each folder. Leave blank to clear the filter." : "Enter a single name without a slash."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+        field.stringValue = initial
+        alert.accessoryView = field
+        alert.addButton(withTitle: filtering ? "Apply" : "OK")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        field.selectText(nil)
+        while alert.runModal() == .alertFirstButtonReturn {
+            let value = field.stringValue
+            if filtering || (!["", ".", ".."].contains(value) && !value.contains("/") && !value.utf8.contains(0)) {
+                return value
+            }
+            alert.informativeText = "Choose a valid name other than . or .. without a slash."
+            field.selectText(nil)
+        }
+        return nil
+    }
+
+    @objc private func folderAction(_ item: NSMenuItem) {
+        guard let command = command(for: item) else { return }
+        switch command {
+        case .refresh: refresh()
+        case .collapse:
+            restoreExpansion.removeAll()
+            tree.collapseItem(nil, collapseChildren: true)
+        case .hidden:
+            showHidden.toggle()
+            refresh()
+        case .filter:
+            if let value = prompt("Filter by Name", initial: filter, filtering: true) {
+                filter = value
+                refresh()
+            }
+        default:
+            guard let entry = contextEntry else { return }
+            let url = entry.url
+            let parent = url.deletingLastPathComponent()
+            switch command {
+            case .path, .name:
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(command == .path ? url.path : url.lastPathComponent, forType: .string)
+            case .reveal:
+                Task.detached { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+            case .newFile, .newFolder:
+                let folder = entry.folder ? url : parent
+                let directory = command == .newFolder
+                guard let name = prompt(directory ? "New Folder" : "New File", initial: directory ? "Untitled Folder" : "Untitled.txt") else { return }
+                let target = folder.appendingPathComponent(name, isDirectory: directory)
+                performChange(expand: folder, open: directory ? nil : target) {
+                    if directory {
+                        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
+                    } else {
+                        try Data().write(to: target, options: .withoutOverwriting)
+                    }
+                }
+            case .rename:
+                guard canModifyEntry, let name = prompt("Rename", initial: url.lastPathComponent),
+                      !name.utf8.elementsEqual(url.lastPathComponent.utf8) else { return }
+                let target = parent.appendingPathComponent(name, isDirectory: entry.folder)
+                performChange(move: (url, target)) { try FileManager.default.moveItem(at: url, to: target) }
+            case .duplicate:
+                guard canModifyEntry else { return }
+                performChange {
+                    let ext = entry.folder ? "" : url.pathExtension
+                    let stem = ext.isEmpty ? url.lastPathComponent : url.deletingPathExtension().lastPathComponent
+                    for number in 1...Int.max {
+                        let suffix = number == 1 ? " copy" : " copy \(number)"
+                        let name = stem + suffix + (ext.isEmpty ? "" : "." + ext)
+                        let target = parent.appendingPathComponent(name, isDirectory: entry.folder)
+                        if FileManager.default.fileExists(atPath: target.path) { continue }
+                        try FileManager.default.copyItem(at: url, to: target)
+                        return
+                    }
+                }
+            case .trash:
+                guard canModifyEntry else { return }
+                let alert = NSAlert()
+                alert.messageText = "Move “\(url.lastPathComponent)” to the Trash?"
+                alert.informativeText = url.path
+                let trash = alert.addButton(withTitle: "Move to Trash")
+                trash.hasDestructiveAction = true
+                trash.keyEquivalent = ""
+                alert.addButton(withTitle: "Cancel")
+                guard alert.runModal() == .alertFirstButtonReturn else { return }
+                performChange(move: (url, nil)) { try FileManager.default.trashItem(at: url, resultingItemURL: nil) }
+            default: break
+            }
+        }
+    }
+
+    private func performChange(expand: URL? = nil, open: URL? = nil, move: (URL, URL?)? = nil,
+                               operation: @escaping @Sendable () throws -> Void) {
+        let originalRoot = folderURL
+        Task {
+            do {
+                try await Task.detached(priority: .userInitiated, operation: operation).value
+                if let move { onMove?(move.0, move.1) }
+                if folderURL == originalRoot {
+                    refresh(expand: expand)
+                    if let open { onOpen?(open) }
+                }
+            } catch {
+                NSAlert(error: error).runModal()
+            }
+        }
+    }
+
+    private func refresh(expand: URL? = nil) {
+        guard let root, let entry = root.entry else { return }
+        for row in 0..<tree.numberOfRows {
+            if let node = tree.item(atRow: row) as? Node, tree.isItemExpanded(node), let url = node.entry?.url {
+                restoreExpansion.insert(url)
+            }
+        }
+        if let expand { restoreExpansion.insert(expand) }
+        generation &+= 1
+        root.pending?.cancel()
+        let replacement = Node(entry)
+        self.root = replacement
+        tree.reloadData()
+        restoreExpansion.remove(entry.url)
+        tree.expandItem(replacement)
+    }
+
     func installMenu(_ file:NSMenu){
         guard let copy=file.copy() as? NSMenu else{return}
         for item in copy.items where ["Save","Save As…","Close Tab"].contains(item.title){
@@ -51,6 +241,7 @@ final class Sidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, NSU
             item.target=self
             item.action=#selector(fileAction(_:))
         }
+        addFolderMenu(to: copy)
         tree.menu=copy
     }
     @objc private func fileAction(_ item:NSMenuItem){
@@ -64,6 +255,13 @@ final class Sidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, NSU
     }
     var isOpen:((URL)->Bool)?
     @objc func validateUserInterfaceItem(_ item:NSValidatedUserInterfaceItem)->Bool{
+        if let menuItem = item as? NSMenuItem, let command = command(for: menuItem) {
+            switch command {
+            case .rename, .duplicate, .trash: return canModifyEntry
+            case .refresh, .collapse, .hidden, .filter: return root != nil
+            default: return contextEntry != nil
+            }
+        }
         if item.action == #selector(fileAction(_:)),tree.clickedRow>=0,
            let entry=(tree.item(atRow:tree.clickedRow) as? Node)?.entry {
             return !entry.folder && isOpen?(entry.url)==true
@@ -111,6 +309,7 @@ final class Sidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, NSU
             return
         }
         generation &+= 1
+        restoreExpansion.removeAll()
         root?.pending?.cancel()
         root = parent.map { Node(Entry(url: $0, folder: true)) }
         tree.deselectAll(nil)
@@ -143,16 +342,18 @@ final class Sidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, NSU
     }
 
     // Only URL metadata crosses the actor boundary. Never enumerate on the UI thread.
-    private nonisolated static func contents(of folder: URL) throws -> [Entry] {
+    private nonisolated static func contents(of folder: URL, hidden: Bool, filter: String) throws -> [Entry] {
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey]
         let urls = try FileManager.default.contentsOfDirectory(
-            at: folder, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles])
+            at: folder, includingPropertiesForKeys: Array(keys), options: hidden ? [] : [.skipsHiddenFiles])
         return try urls.compactMap { url -> Entry? in
             try Task.checkCancellation()
             let info = try? url.resourceValues(forKeys: keys)
             // Avoid directory cycles and treating application bundles as text.
             if info?.isPackage == true || info?.isSymbolicLink == true { return nil }
-            return Entry(url: url, folder: info?.isDirectory == true)
+            let directory = info?.isDirectory == true
+            if !directory && !filter.isEmpty && !url.lastPathComponent.localizedStandardContains(filter) { return nil }
+            return Entry(url: url, folder: directory)
         }.sorted {
             if $0.folder != $1.folder { return $0.folder }
             return $0.url.lastPathComponent.localizedStandardCompare($1.url.lastPathComponent) == .orderedAscending
@@ -160,11 +361,11 @@ final class Sidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, NSU
     }
 
     private func load(_ node: Node, folder: URL) {
-        let version = generation
+        let version = generation, hidden = showHidden, filter = self.filter
         node.children = [Node(message: "Loading…")]
         node.pending = Task { [weak self, weak node] in
             guard !Task.isCancelled else { return }
-            let worker = Task.detached(priority: .userInitiated) { try Self.contents(of: folder) }
+            let worker = Task.detached(priority: .userInitiated) { try Self.contents(of: folder, hidden: hidden, filter: filter) }
             let result = await withTaskCancellationHandler {
                 await worker.result
             } onCancel: {
@@ -174,11 +375,18 @@ final class Sidebar: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, NSU
             node.pending = nil
             switch result {
             case .success(let entries):
-                node.children = entries.isEmpty ? [Node(message: "Empty folder")] : entries.map(Node.init)
+                node.children = entries.isEmpty ? [Node(message: filter.isEmpty ? "Empty folder" : "No matches")] : entries.map(Node.init)
             case .failure(let error):
                 node.children = [Node(message: error.localizedDescription)]
             }
             tree.reloadItem(node, reloadChildren: true)
+            if tree.isItemExpanded(node) {
+                for child in node.children ?? [] {
+                    if let entry = child.entry, entry.folder, restoreExpansion.remove(entry.url) != nil {
+                        tree.expandItem(child)
+                    }
+                }
+            }
             if node === root { selectCurrent() }
         }
     }
