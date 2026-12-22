@@ -1,8 +1,9 @@
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>com.billsworkbench.MyTextEditor</string>
+<key>CFBundleIconFile</key><string>AppIcon.icns</string>
 <key>CFBundleName</key><string>MyTextEditor</string>
 <key>CFBundleExecutable</key><string>MyTextEditor</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleVersion</key><string>2</string>
 <key>CFBundleShortVersionString</key><string>0.1</string>
 </dict></plist>
