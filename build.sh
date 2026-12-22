@@ -1,0 +1,7 @@
+set -eu
+cd "$(dirname "$0")"
+mkdir -p MyTextEditor.app/Contents/MacOS
+cp Info.plist MyTextEditor.app/Contents/
+swiftc -module-cache-path work/cache -swift-version 6 -O main.swift -o MyTextEditor.app/Contents/MacOS/MyTextEditor
+xattr -cr MyTextEditor.app
+codesign -fs - MyTextEditor.app
