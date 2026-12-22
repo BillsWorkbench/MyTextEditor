@@ -1,0 +1,41 @@
+let c=controller
+c.prefs.set(false,forKey:"forget")
+try? FileManager.default.removeItem(at:c.session)
+c.applicationDidFinishLaunching(Notification(name:NSApplication.didFinishLaunchingNotification))
+let editor=c.e
+editor.insertText("cat dog cat catch\nnew",replacementRange:NSRange(location:0,length:0))
+precondition(editor.starts == [0,18])
+editor.setSelectedRange(NSRange(location:0,length:3))
+editor.occurrences()
+precondition(editor.selectedRanges.count==2)
+editor.insertText("fox",replacementRange:NSRange(location:NSNotFound,length:0))
+precondition(editor.string=="fox dog fox catch\nnew")
+c.newFile()
+c.e.language="ps1"
+c.e.insertText("one\ntwo",replacementRange:NSRange(location:0,length:0))
+c.e.selectAll(nil)
+c.e.comment()
+print(c.e.string)
+c.e.comment()
+precondition(c.e.string=="one\ntwo")
+c.snapshot()
+let saved=try JSONDecoder().decode([Draft].self,from:Data(contentsOf:c.session))
+precondition(saved.count==2 && saved[0].text==editor.string)
+c.restore(saved[1])
+precondition(c.e.string=="one\ntwo")
+c.p.tools.newline="\r\n"
+let file=URL(fileURLWithPath:"work/test/sample.ps1")
+c.write(file)
+let bytes=try Data(contentsOf:file)
+precondition(bytes==Data("one\r\ntwo".utf8))
+c.closeTab()
+c.reopen()
+precondition(c.e.string=="one\ntwo" && c.p.tools.newline=="\r\n")
+print("Checks passed")
+for mb in [1,10,100] {
+    let sample=String(repeating:String(repeating:"x",count:99)+"\n",count:mb*10000)
+    let t=CFAbsoluteTimeGetCurrent()
+    c.e.string=sample
+    c.w.displayIfNeeded()
+    print(mb,"MB",Int((CFAbsoluteTimeGetCurrent()-t)*1000),"ms",c.e.starts.count,"lines")
+}

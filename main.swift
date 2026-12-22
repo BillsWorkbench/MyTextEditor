@@ -1,143 +1,34 @@
 import AppKit
-let start = CFAbsoluteTimeGetCurrent()
-final class Editor: NSTextView {
-    var starts = [0]
-    func indexLines() {
-        starts = [0]
-        let s = string as NSString
-        var i = 0
-        while i < s.length {
-            i = s.lineRange(for: NSRange(location:i,length:0)).upperBound
-            if i < s.length || [10,13].contains(s.character(at:i-1)) { starts.append(i) }
-        }
-        needsDisplay = true
-    }
-    override func didChangeText() {
-        super.didChangeText()
-        indexLines()
-        window?.isDocumentEdited = true
-    }
-    override func draw(_ rect:NSRect) {
-        super.draw(rect)
-        guard let lm = layoutManager, let tc = textContainer else {return}
-        let origin = textContainerOrigin
-        let visible = lm.characterRange(forGlyphRange:lm.glyphRange(forBoundingRect:rect.offsetBy(dx:-origin.x,dy:-origin.y),in:tc),actualGlyphRange:nil)
-        let attrs:[NSAttributedString.Key:Any] = [.font:NSFont.monospacedDigitSystemFont(ofSize:11,weight:.regular),.foregroundColor:NSColor.secondaryLabelColor]
-        for i in starts.indices {
-            let p = starts[i]
-            if p < visible.location {continue}
-            if p > visible.upperBound {break}
-            let y = p == textStorage!.length ? lm.extraLineFragmentRect.minY : lm.lineFragmentRect(forGlyphAt:lm.glyphIndexForCharacter(at:p),effectiveRange:nil).minY
-            let n = String(i+1) as NSString
-            n.draw(at:NSPoint(x:58-n.size(withAttributes:attrs).width,y:y+origin.y+2),withAttributes:attrs)
-        }
-    }
-    @objc func occurrences() {
-        let s = string as NSString
-        let r = selectedRange()
-        guard r.length > 0 else {return}
-        let pattern = "(?<!\\w)" + NSRegularExpression.escapedPattern(for:s.substring(with:r)) + "(?!\\w)"
-        guard let re = try? NSRegularExpression(pattern:pattern) else {return}
-        let hits = re.matches(in:string,range:NSRange(location:0,length:s.length))
-        if !hits.isEmpty {selectedRanges = hits.map{NSValue(range:$0.range)}}
-    }
-    override func insertText(_ value: Any, replacementRange: NSRange) {
-        let ranges = selectedRanges
-        guard ranges.count > 1, let text = value as? String,
-              replacementRange.location == NSNotFound || replacementRange == selectedRange(),
-              let storage = textStorage else {
-            super.insertText(value, replacementRange:replacementRange)
-            return
-        }
-        guard shouldChangeText(inRanges:ranges, replacementStrings:Array(repeating:text,count:ranges.count)) else {return}
-        storage.beginEditing()
-        for item in ranges.reversed() {storage.replaceCharacters(in:item.rangeValue,with:text)}
-        storage.endEditing()
-        var delta = 0
-        selectedRanges = ranges.map {
-            let r = $0.rangeValue
-            delta += text.utf16.count - r.length
-            return NSValue(range:NSRange(location:r.upperBound+delta,length:0))
-        }
-        didChangeText()
-    }
-    override func insertTab(_ sender:Any?) {
-        if selectedRange().length == 0 {insertText("    ",replacementRange:NSRange(location:NSNotFound,length:0))}
-        else {lines("    ",false)}
-    }
-    override func insertBacktab(_ sender:Any?) {lines("    ",true)}
-    @objc func comment() {
-        let ext = window?.representedURL?.pathExtension.lowercased() ?? ""
-        let token = ["ps1","psm1","psd1","py","sh","yaml","yml","bash"].contains(ext) ? "# " : ["sql","lua"].contains(ext) ? "-- " : ["html","md","xml"].contains(ext) ? "<!-- " : ext == "css" ? "/* " : "// "
-        lines(token,nil)
-    }
-    func lines(_ prefix:String,_ remove:Bool?) {
-        guard selectedRanges.count == 1 else {NSSound.beep();return}
-        let s = string as NSString
-        let range = s.lineRange(for:selectedRange())
-        let parts = s.substring(with:range).components(separatedBy:"\n")
-        let suffix = prefix == "<!-- " ? " -->" : prefix == "/* " ? " */" : ""
-        let undo = remove ?? parts.allSatisfy {let t = $0.trimmingCharacters(in:.whitespacesAndNewlines);return t.isEmpty || t.hasPrefix(prefix.trimmingCharacters(in:.whitespaces))}
-        let result = parts.map { line -> String in
-            let cr = line.hasSuffix("\r") ? "\r" : ""
-            let body = String(line.dropLast(cr.count))
-            if body.isEmpty {return line}
-            if remove != nil {
-                if !undo {return prefix+line}
-                return String(line.dropFirst(line.first == "\t" ? 1 : line.prefix(4).prefix(while:{$0==" "}).count))
-            }
-            let indent = body.prefix(while:{$0==" " || $0=="\t"})
-            let rest = String(body.dropFirst(indent.count))
-            if rest.isEmpty {return line}
-            if !undo {return String(indent)+prefix+rest+suffix+cr}
-            guard rest.hasPrefix(prefix),rest.hasSuffix(suffix) || suffix.isEmpty else {return line}
-            return String(indent)+String(rest.dropFirst(prefix.count).dropLast(suffix.count))+cr
-        }.joined(separator:"\n")
-        insertText(result,replacementRange:range)
-        setSelectedRange(NSRange(location:range.location,length:result.utf16.count))
-    }
+let started=CFAbsoluteTimeGetCurrent()
+struct Draft:Codable {
+    var url:URL?
+    var text:String?
+    var encoding:UInt=String.Encoding.utf8.rawValue
+    var newline="\n"
+    var stamp:Date?
+    var pos=0
 }
-@MainActor final class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate {
-    let w = NSWindow(contentRect:NSRect(x:0,y:0,width:940,height:670),styleMask:[.titled,.closable,.resizable,.miniaturizable],backing:.buffered,defer:false)
-    let e = Editor(frame:.zero)
-    func run() {
-        let bar = NSMenu()
-        func menu(_ title:String)->NSMenu {
-            let m = NSMenu(title:title)
-            bar.addItem(withTitle:title,action:nil,keyEquivalent:"").submenu = m
-            return m
-        }
-        func item(_ m:NSMenu,_ title:String,_ key:String,_ action:Selector,_ target:AnyObject? = nil) {
-            m.addItem(withTitle:title,action:action,keyEquivalent:key.lowercased()).target = target
-            if key != key.lowercased() {m.items.last?.keyEquivalentModifierMask = [.command,.shift]}
-        }
-        item(menu("MyTextEditor"),"Quit MyTextEditor","q",#selector(NSApplication.terminate(_:)))
-        let file = menu("File")
-        item(file,"New","n",#selector(newFile),self)
-        item(file,"Open…","o",#selector(loadFile),self)
-        item(file,"Save","s",#selector(save),self)
-        item(file,"Save As…","S",#selector(saveAs),self)
-        item(file,"Close","w",#selector(NSWindow.performClose(_:)))
-        let edit = menu("Edit")
-        for (title,key,action) in [("Undo","z","undo:"),("Redo","Z","redo:"),("Cut","x","cut:"),("Copy","c","copy:"),("Paste","v","paste:"),("Select All","a","selectAll:")] {item(edit,title,key,NSSelectorFromString(action))}
-        item(edit,"Find…","f",#selector(NSTextView.performFindPanelAction(_:)))
-        edit.items.last?.tag = NSTextFinder.Action.showFindInterface.rawValue
-        item(edit,"Select All Occurrences","L",#selector(Editor.occurrences),e)
-        item(edit,"Toggle Comment","/",#selector(Editor.comment),e)
-        NSApp.mainMenu = bar
-        w.delegate = self
-        w.isReleasedWhenClosed = false
-        let sc = NSScrollView(frame:w.contentView!.bounds)
+func stamp(_ url:URL?)->Date? {try? url?.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate}
+@MainActor final class Page {
+    let e=Editor(frame:.zero),sc=NSScrollView(),undo=UndoManager()
+    lazy var tools=TextTools(e)
+    lazy var decor=Decoration(e)
+    var url:URL?,date:Date?,dirty=false
+    var name:String {url?.lastPathComponent ?? "Untitled"}
+    func draft()->Draft {
+        Draft(url:url,text:dirty || url==nil ? e.string:nil,encoding:tools.encoding.rawValue,newline:tools.newline,stamp:date,pos:e.selectedRange().location)
+    }
+    init(){
+        sc.frame=NSRect(x:0,y:0,width:760,height:540)
         sc.autoresizingMask = [.width,.height]
         sc.hasVerticalScroller = true
-        w.contentView!.addSubview(sc)
         e.frame = sc.bounds
-        e.minSize = sc.bounds.size
+        e.minSize = NSSize(width:0,height:10)
         e.maxSize = NSSize(width:CGFloat.greatestFiniteMagnitude,height:CGFloat.greatestFiniteMagnitude)
         e.isVerticallyResizable = true
         e.autoresizingMask = [.width]
         e.textContainer?.widthTracksTextView = true
-        e.textContainerInset = NSSize(width:68,height:14)
+        e.textContainerInset = NSSize(width:60,height:14)
         e.font = .monospacedSystemFont(ofSize:14,weight:.regular)
         e.isRichText = false
         e.importsGraphics = false
@@ -148,90 +39,341 @@ final class Editor: NSTextView {
         e.isAutomaticTextReplacementEnabled = false
         e.isAutomaticSpellingCorrectionEnabled = false
         sc.documentView = e
-        w.title = "Untitled"
+        e.textStorage?.delegate=e
+        e.layoutManager?.allowsNonContiguousLayout=true
+        sc.contentView.postsBoundsChangedNotifications=true
+    }
+}
+@MainActor final class Controller:NSObject,NSApplicationDelegate,NSWindowDelegate,NSTextViewDelegate {
+    let w=NSWindow(contentRect:NSRect(x:0,y:0,width:1070,height:720),styleMask:[.titled,.closable,.resizable,.miniaturizable],backing:.buffered,defer:false)
+    let sidebar=Sidebar(frame:.zero),tabs=NSStackView(),strip=NSScrollView(),host=NSView(),status=NSTextField(labelWithString:"")
+    var pages=[Page](),closed=[Draft]()
+    var p:Page!
+    var e:Editor {p.e}
+    let prefs=UserDefaults.standard
+    var session:URL {FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("MyTextEditor/session.json")}
+    var recent:[String] {get{prefs.stringArray(forKey:"recent") ?? []} set{prefs.set(newValue,forKey:"recent")}}
+    var checking=false
+    var wrap:Bool {!prefs.bool(forKey:"nowrap")}
+    func applicationDidFinishLaunching(_ notification:Notification){
+        prefs.register(defaults:["size":14,"spaces":4])
+        w.delegate=self
+        w.minSize=NSSize(width:660,height:340)
+        w.isReleasedWhenClosed=false
         w.center()
+        w.setFrameAutosaveName("Editor")
+        tabs.orientation = .horizontal
+        tabs.spacing=3
+        strip.documentView=tabs
+        strip.drawsBackground=false
+        strip.hasHorizontalScroller=true
+        strip.scrollerStyle = .overlay
+        strip.autohidesScrollers=true
+        status.font = .monospacedDigitSystemFont(ofSize:12,weight:.medium)
+        status.textColor = .secondaryLabelColor
+        status.lineBreakMode = .byTruncatingTail
+        sidebar.onOpen={[weak self] u in self?.open(u)}
+        for v in [strip,host,status,sidebar] as [NSView] {w.contentView!.addSubview(v)}
+        layout()
+        if !prefs.bool(forKey:"forget"),let data=try? Data(contentsOf:session),let list=try? JSONDecoder().decode([Draft].self,from:data) {
+            for d in list {restore(d)}
+        }
+        if pages.isEmpty {newFile()}
+        else {show(pages[min(pages.count-1,max(0,prefs.integer(forKey:"active")))])}
         w.makeKeyAndOrderFront(nil)
-        w.makeFirstResponder(e)
         NSApp.activate()
         w.displayIfNeeded()
-        print("Window setup ms", (CFAbsoluteTimeGetCurrent()-start)*1000)
+        let ms=Int((CFAbsoluteTimeGetCurrent()-started)*1000)
+        prefs.set(ms,forKey:"lastSetup")
+        print("Setup ms",ms)
     }
-    func discardOK()->Bool {
-        if !w.isDocumentEdited {return true}
-        let a = NSAlert()
-        a.messageText = "Save changes to \(w.title)?"
-        for label in ["Save","Cancel","Discard"] {a.addButton(withTitle:label)}
-        switch a.runModal() {
-        case .alertFirstButtonReturn: save();return !w.isDocumentEdited
-        case .alertThirdButtonReturn:return true
+    func layout(){
+        let b=w.contentView!.bounds
+        let side:CGFloat=prefs.bool(forKey:"hideTree") ? 0:232
+        sidebar.isHidden=side==0
+        if side>0 {sidebar.frame=NSRect(x:b.width-side,y:0,width:side,height:b.height)}
+        strip.frame=NSRect(x:8,y:b.height-36,width:b.width-side-16,height:34)
+        status.frame=NSRect(x:14,y:5,width:b.width-side-20,height:18)
+        host.frame=NSRect(x:0,y:28,width:b.width-side,height:b.height-66)
+        if p != nil {configure()}
+    }
+    func windowDidResize(_ n:Notification){layout()}
+    func configure(){
+        p.sc.frame=host.bounds
+        p.sc.hasHorizontalScroller = !wrap
+        e.isHorizontallyResizable = !wrap
+        e.autoresizingMask=wrap ? [.width]:[]
+        e.textContainer?.widthTracksTextView=wrap
+        let width=max(100,p.sc.contentSize.width)
+        e.setFrameSize(NSSize(width:width,height:max(e.frame.height,host.bounds.height)))
+        e.textContainer?.containerSize=NSSize(width:wrap ? width-120:10000000,height:100000000)
+        e.sizeToFit()
+        e.minSize=NSSize(width:width,height:host.bounds.height)
+    }
+    func buttons(){
+        for v in tabs.arrangedSubviews {tabs.removeArrangedSubview(v);v.removeFromSuperview()}
+        var x:CGFloat=0,selected=NSRect.zero
+        for (i,page) in pages.enumerated(){
+            let b=NSButton(title:(page.dirty ? "●  ":"")+page.name,target:self,action:#selector(choose(_:)))
+            b.bezelStyle = .rounded
+            b.tag=i
+            b.toolTip=page.url?.path
+            if page===p {b.bezelColor = .systemBlue}
+            b.sizeToFit()
+            let width=b.frame.width
+            if page===p {selected=NSRect(x:x,y:0,width:width,height:28)}
+            x+=width+3
+            tabs.addArrangedSubview(b)
+        }
+        tabs.frame=NSRect(x:0,y:0,width:x,height:30)
+        tabs.scrollToVisible(selected)
+        w.title=p.name
+        w.representedURL=p.url
+        w.isDocumentEdited=p.dirty
+    }
+    @objc func choose(_ sender:NSButton){show(pages[sender.tag])}
+    func show(_ page:Page){
+        p?.sc.removeFromSuperview()
+        p=page
+        host.addSubview(p.sc)
+        configure()
+        buttons()
+        menus()
+        sidebar.follow(p.url)
+        w.makeFirstResponder(e)
+        refresh()
+        schedule()
+    }
+    func undoManager(for view:NSTextView)->UndoManager? {pages.first{$0.e===view}?.undo}
+    func restore(_ d:Draft){
+        if d.text==nil,let u=d.url {open(u);return}
+        let page=Page()
+        pages.append(page)
+        page.url=d.url
+        page.date=d.stamp
+        page.dirty = !(d.text ?? "").isEmpty || d.url != nil
+        page.tools.encoding=String.Encoding(rawValue:d.encoding)
+        page.tools.newline=d.newline
+        page.e.language=d.url?.pathExtension.lowercased() ?? ""
+        page.e.string=d.text ?? ""
+        page.e.font = .monospacedSystemFont(ofSize:CGFloat(prefs.integer(forKey:"size")),weight:.regular)
+        page.e.setSelectedRange(NSRange(location:min(d.pos,page.e.textStorage!.length),length:0))
+        detect(page)
+        page.e.delegate=self
+        page.tools.onChange={[weak self,weak page] in
+            guard let self,let page else{return}
+            page.dirty=true
+            if page===self.p {self.buttons();self.refresh()}
+            self.schedule()
+        }
+        NotificationCenter.default.addObserver(self,selector:#selector(scrolled),name:NSView.boundsDidChangeNotification,object:page.sc.contentView)
+        show(page)
+    }
+    func detect(_ page:Page){
+        var indent=String(repeating:" ",count:prefs.integer(forKey:"spaces"))
+        if indent.isEmpty {indent="\t"}
+        for line in page.e.string.prefix(4096).split(separator:"\n") {
+            if line.hasPrefix("\t"){indent="\t";break}
+            let count=line.prefix{$0==" "}.count
+            if [2,4,8].contains(count){indent=String(repeating:" ",count:count);break}
+        }
+        page.tools.indent=indent
+        page.e.indent=indent
+    }
+    @objc func newFile(){restore(Draft(text:""))}
+    @objc func loadFile(){
+        let a=NSOpenPanel();a.allowsMultipleSelection=true
+        if a.runModal() == .OK {for u in a.urls {open(u)}}
+    }
+    func open(_ u:URL,reload:Bool=false){
+        if !reload,let page=pages.first(where:{$0.url==u}) {show(page);return}
+        do {
+            let data=try Data(contentsOf:u)
+            var enc=String.Encoding.utf8
+            if data.starts(with:[255,254]) || data.starts(with:[254,255]) {enc = .utf16}
+            else if data.contains(0){throw CocoaError(.fileReadCorruptFile)}
+            if String(data:data,encoding:enc)==nil {enc = .windowsCP1252}
+            guard let raw=String(data:data,encoding:enc) else {throw CocoaError(.fileReadInapplicableStringEncoding)}
+            let ending=raw.contains("\r\n") ? "\r\n" : raw.contains("\r") ? "\r":"\n"
+            let text=raw.replacingOccurrences(of:"\r\n",with:"\n").replacingOccurrences(of:"\r",with:"\n")
+            recent=Array(([u.path]+recent.filter{$0 != u.path}).prefix(12))
+            if reload {p.e.string=text;p.undo.removeAllActions();p.tools.encoding=enc;p.tools.newline=ending;p.date=stamp(u);detect(p)}
+            else {restore(Draft(url:u,text:text,encoding:enc.rawValue,newline:ending,stamp:stamp(u)))}
+            p.dirty=false;buttons();refresh();schedule()
+        }catch {NSApp.presentError(error)}
+    }
+    @objc func save(){if let u=p.url {write(u)} else {saveAs()}}
+    @objc func saveAs(){
+        let a=NSSavePanel();a.nameFieldStringValue=p.url?.lastPathComponent ?? "Untitled.txt"
+        if a.runModal() == .OK,let u=a.url {write(u)}
+    }
+    func ask(_ message:String,_ choices:[String])->Int{
+        let a=NSAlert();a.messageText=message
+        for choice in choices {a.addButton(withTitle:choice)}
+        return a.runModal().rawValue-1000
+    }
+    func write(_ u:URL){
+        if pages.contains(where:{$0 !== p && $0.url==u}) {_=ask("This file is already open in another tab.",["OK"]);return}
+        if u==p.url && stamp(u) != p.date && ask("The file changed on disk. Overwrite it?",["Cancel","Overwrite"]) != 1 {return}
+        do {
+            let value=e.string.replacingOccurrences(of:"\n",with:p.tools.newline)
+            guard let data=value.data(using:p.tools.encoding) else {throw CocoaError(.fileWriteInapplicableStringEncoding)}
+            try data.write(to:u,options:.atomic)
+            p.url=u;p.date=stamp(u);p.dirty=false;e.language=u.pathExtension.lowercased()
+            recent=Array(([u.path]+recent.filter{$0 != u.path}).prefix(12))
+            show(p)
+        }catch {NSApp.presentError(error)}
+    }
+    func applicationDidBecomeActive(_ n:Notification){checkDisk()}
+    func checkDisk(){
+        guard !checking,let page=p,let u=page.url,stamp(u) != page.date else{return}
+        checking=true;defer{checking=false}
+        if !page.dirty && stamp(u) != nil {open(u,reload:true)}
+        else if ask("The disk copy of \(page.name) changed.",["Keep Editor Copy","Reload from Disk"])==1 {open(u,reload:true)}
+    }
+    func schedule(){
+        NSObject.cancelPreviousPerformRequests(withTarget:self,selector:#selector(snapshot),object:nil)
+        perform(#selector(snapshot),with:nil,afterDelay:0.8)
+    }
+    @objc func snapshot(){
+        do{
+            try FileManager.default.createDirectory(at:session.deletingLastPathComponent(),withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+            let list=prefs.bool(forKey:"forget") ? [] : pages.map{$0.draft()}
+            try JSONEncoder().encode(list).write(to:session,options:.atomic)
+            prefs.set(pages.firstIndex{$0===p} ?? 0,forKey:"active")
+        }catch{status.stringValue="Session backup failed • "+error.localizedDescription}
+    }
+    func canClose()->Bool{
+        if !p.dirty {return true}
+        switch ask("Save changes to \(p.name)?",["Save","Cancel","Discard"]){
+        case 0:save();return !p.dirty
+        case 2:return true
         default:return false
         }
     }
-    func windowShouldClose(_ sender:NSWindow)->Bool {discardOK()}
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool {true}
-    func applicationShouldTerminate(_ sender:NSApplication)->NSApplication.TerminateReply {discardOK() ? .terminateNow : .terminateCancel}
-    func reset(_ text:String,_ url:URL?) {
-        e.string = text
-        e.indexLines()
-        e.undoManager?.removeAllActions()
-        e.setSelectedRange(NSRange(location:0,length:0))
-        e.scrollToBeginningOfDocument(nil)
-        mark(url)
+    @objc func closeTab(){
+        guard canClose(),let i=pages.firstIndex(where:{$0===p}) else{return}
+        if !p.dirty {closed.append(p.draft())}
+        pages.remove(at:i)
+        if pages.isEmpty {newFile()}else{show(pages[min(i,pages.count-1)])}
+        snapshot()
     }
-    func mark(_ url:URL?) {
-        w.representedURL = url
-        w.title = url?.lastPathComponent ?? "Untitled"
-        w.isDocumentEdited = false
-    }
-    @objc func newFile(){if discardOK(){reset("",nil)}}
-    @objc func loadFile(){
-        guard discardOK() else {return}
-        let p = NSOpenPanel()
-        if p.runModal() == .OK, let u = p.url {
-            do {reset(try String(contentsOf:u,encoding:.utf8),u)}
-            catch {NSApp.presentError(error)}
+    @objc func reopen(){if let d=closed.popLast(){restore(d)}}
+    func windowShouldClose(_ sender:NSWindow)->Bool {NSApp.terminate(nil);return false}
+    func applicationShouldTerminate(_ sender:NSApplication)->NSApplication.TerminateReply{
+        if prefs.bool(forKey:"forget"){
+            for page in pages where page.dirty {show(page);if !canClose(){return .terminateCancel}}
         }
+        snapshot()
+        return status.stringValue.hasPrefix("Session backup failed") && pages.contains{$0.dirty} ? .terminateCancel:.terminateNow
     }
-    @objc func save(){if let u = w.representedURL {write(u)} else {saveAs()}}
-    @objc func saveAs(){
-        let p = NSSavePanel()
-        p.nameFieldStringValue = w.representedURL?.lastPathComponent ?? "Untitled.txt"
-        if p.runModal() == .OK,let u = p.url {write(u)}
+    func textDidChange(_ n:Notification){
+        guard let view=n.object as? Editor,let page=pages.first(where:{$0.e===view}) else{return}
+        let first = !page.dirty
+        page.dirty=true
+        if page===p {if first {buttons()};refresh()}
+        schedule()
     }
-    func write(_ u:URL){
-        do {try e.string.write(to:u,atomically:true,encoding:.utf8);mark(u)}
-        catch {NSApp.presentError(error)}
+    func textViewDidChangeSelection(_ n:Notification){if let v=n.object as? Editor,v===p?.e {refresh()}}
+    @objc func scrolled(){if p != nil {decorate()}}
+    var busy=false
+    func decorate(){
+        guard !busy else{return}
+        busy=true;defer{busy=false}
+        p.decor.refresh(language:e.language,matches:e.matches)
+    }
+    func refresh(){
+        guard p != nil else{return}
+        let r=e.selectedRange(),i=e.row(r.location)
+        if r.length>0 && r.length<=256 && e.selectedRanges.count==1 {e.refreshMatches()} else {e.matches=[]}
+        let t=p.tools
+        let end=t.newline=="\n" ? "LF":t.newline=="\r" ? "CR":"CRLF"
+        let indent=t.indent=="\t" ? "Tabs":"Spaces \(t.indent.count)"
+        let count=e.selectedRanges.count
+        let selection=count>1 ? "\(count) cursors":"\(r.length) selected   \(e.matches.count) matches"
+        status.stringValue="Ln \(i+1), Col \(r.location-e.starts[i]+1)     \(selection)     \(indent)     \(t.encodingLabel)     \(end)     \(e.language.isEmpty ? "Plain Text":e.language.uppercased())"
+        decorate()
+    }
+    @objc func recentFile(_ item:NSMenuItem){if let path=item.representedObject as? String {open(URL(fileURLWithPath:path))}}
+    @objc func option(_ sender:NSMenuItem){
+        switch sender.tag {
+        case 1:prefs.set(!prefs.bool(forKey:"hideTree"),forKey:"hideTree");layout()
+        case 2:prefs.set(wrap,forKey:"nowrap");configure()
+        case 3,4,5:
+            let size=sender.tag==5 ? 14:min(48,max(9,prefs.integer(forKey:"size")+(sender.tag==3 ? 1:-1)))
+            prefs.set(size,forKey:"size")
+            for page in pages {page.e.font = .monospacedSystemFont(ofSize:CGFloat(size),weight:.regular)}
+        case 6,7:
+            let i=pages.firstIndex{$0===p} ?? 0
+            show(pages[(i+pages.count+(sender.tag==6 ? 1:-1))%pages.count]);checkDisk()
+        case 8:
+            let alert=NSAlert();alert.messageText="Editor Settings"
+            let panel=NSStackView()
+            panel.orientation = .vertical;panel.alignment = .leading
+            let restore=NSButton(checkboxWithTitle:"Restore tabs and unsaved drafts on launch",target:nil,action:nil)
+            restore.state=prefs.bool(forKey:"forget") ? .off:.on
+            let box=NSPopUpButton();box.addItems(withTitles:["2 spaces","4 spaces","8 spaces","Tab"])
+            box.selectItem(at:[2,4,8,0].firstIndex(of:prefs.integer(forKey:"spaces")) ?? 1)
+            for v in [restore,NSTextField(labelWithString:"Default indentation"),box] as [NSView]{panel.addArrangedSubview(v)}
+            panel.frame=NSRect(x:0,y:0,width:340,height:92)
+            alert.accessoryView=panel;alert.addButton(withTitle:"Apply");alert.addButton(withTitle:"Cancel")
+            if alert.runModal() == .alertFirstButtonReturn {
+                prefs.set(restore.state == .off,forKey:"forget")
+                let n=[2,4,8,0][box.indexOfSelectedItem];prefs.set(n,forKey:"spaces")
+                e.indent=n==0 ? "\t":String(repeating:" ",count:n);p.tools.indent=e.indent
+                snapshot()
+            }
+        default:break
+        }
+        refresh()
+    }
+    func menus(){
+        let bar=NSMenu()
+        func menu(_ title:String)->NSMenu{
+            let m=NSMenu(title:title)
+            bar.addItem(withTitle:title,action:nil,keyEquivalent:"").submenu=m
+            return m
+        }
+        func add(_ m:NSMenu,_ title:String,_ key:String,_ sel:Selector,_ target:AnyObject?,_ tag:Int=0,_ mods:NSEvent.ModifierFlags = .command){
+            let b=m.addItem(withTitle:title,action:sel,keyEquivalent:key)
+            b.target=target;b.tag=tag;b.keyEquivalentModifierMask=mods
+        }
+        let app=menu("MyTextEditor")
+        add(app,"Settings…",",",#selector(option(_:)),self,8)
+        add(app,"Hide MyTextEditor","h",#selector(NSApplication.hide(_:)),NSApp)
+        add(app,"Quit MyTextEditor","q",#selector(NSApplication.terminate(_:)),NSApp)
+        let file=menu("File")
+        add(file,"New Tab","n",#selector(newFile),self)
+        add(file,"Open…","o",#selector(loadFile),self)
+        let rec=NSMenu(title:"Open Recent")
+        file.addItem(withTitle:"Open Recent",action:nil,keyEquivalent:"").submenu=rec
+        for path in recent {add(rec,path,"",#selector(recentFile(_:)),self);rec.items.last?.representedObject=path}
+        add(file,"Save","s",#selector(save),self)
+        add(file,"Save As…","s",#selector(saveAs),self,0,[.command,.shift])
+        add(file,"Close Tab","w",#selector(closeTab),self)
+        add(file,"Reopen Closed Tab","t",#selector(reopen),self,0,[.command,.shift])
+        let edit=menu("Edit")
+        for (name,key,action) in [("Undo","z","undo:"),("Redo","Z","redo:"),("Cut","x","cut:"),("Copy","c","copy:"),("Paste","v","paste:"),("Select All","a","selectAll:")] {
+            add(edit,name,key.lowercased(),NSSelectorFromString(action),nil,0,key=="Z" ? [.command,.shift]:.command)
+        }
+        p.tools.addMenu(edit)
+        let code=menu("Code")
+        add(code,"Select All Occurrences","l",#selector(Editor.occurrences),e,0,[.command,.shift])
+        add(code,"Toggle Line Comment","/",#selector(Editor.comment),e)
+        let up="\u{f700}",down="\u{f701}"
+        let cmds:[(String,String,NSEvent.ModifierFlags)]=[("Select Next Occurrence","d",.command),("Add Cursor Above",up,[.option,.command]),("Add Cursor Below",down,[.option,.command]),("Toggle Block Comment","a",[.option,.shift]),("Duplicate Lines",down,[.option,.shift]),("Delete Lines","k",[.command,.shift]),("Move Lines Up",up,.option),("Move Lines Down",down,.option)]
+        for (i,c) in cmds.enumerated(){add(code,c.0,c.1,#selector(Editor.command(_:)),e,i+1,c.2)}
+        let view=menu("View")
+        for (i,c) in [("Toggle Folder Tree","b"),("Toggle Word Wrap","z"),("Zoom In","="),("Zoom Out","-"),("Actual Size","0"),("Next Tab","]"),("Previous Tab","[")].enumerated(){
+            add(view,c.0,c.1,#selector(option(_:)),self,i+1,i==1 ? .option:i>=5 ? [.command,.shift]:.command)
+        }
+        p.decor.addMenu(view)
+        NSApp.mainMenu=bar
     }
 }
-let app = NSApplication.shared
+let app=NSApplication.shared
 app.setActivationPolicy(.regular)
-app.appearance = NSAppearance(named:.aqua)
-let controller = Controller()
-app.delegate = controller
-controller.run()
-if CommandLine.arguments.contains("--test") {
-    let e = controller.e
-    controller.reset("cat dog cat catch",nil)
-    e.setSelectedRange(NSRange(location:0,length:3))
-    e.occurrences()
-    print("Selections",e.selectedRanges.count)
-    e.insertText("fox",replacementRange:NSRange(location:NSNotFound,length:0))
-    print(e.string)
-    for ext in ["php","ps1"] {
-        controller.reset("one\ntwo",URL(fileURLWithPath:"/tmp/test."+ext))
-        e.selectAll(nil)
-        e.insertTab(nil)
-        e.insertBacktab(nil)
-        e.comment()
-        print(e.string)
-        e.comment()
-        print(e.string)
-    }
-    for mb in [1,10,100] {
-        let sample = String(repeating:String(repeating:"x",count:99)+"\n",count:mb*10000)
-        let t = CFAbsoluteTimeGetCurrent()
-        controller.reset(sample,nil)
-        controller.w.displayIfNeeded()
-        print(mb,"MB ms",(CFAbsoluteTimeGetCurrent()-t)*1000)
-    }
-} else {app.run()}
+app.appearance=NSAppearance(named:.aqua)
+let controller=Controller()
+app.delegate=controller
+app.run()

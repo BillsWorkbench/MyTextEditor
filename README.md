@@ -1,11 +1,17 @@
 # MyTextEditor
-A quick editor for MacOS that has the features I use from VS Code and Notepad++
 
-## Swift 6 prototype
+Lightweight native macOS plain-text editor in Swift 6 and AppKit. Local beta 0.9.
 
-Build on macOS with Xcode using `sh build.sh`, then open MyTextEditor.app.
-Run `MyTextEditor.app/Contents/MacOS/MyTextEditor --test` from a desktop Terminal for editing checks and synthetic layout timings. These exclude disk reads and process startup.
+Run `sh build.sh` with Xcode installed, then open MyTextEditor.app. Run `sh preview.sh` after building to package a separate beta bundle. Both builds use the same draft location, so run one 0.9 instance at a time. Run `sh test.sh` in a Mac desktop session for editing and synthetic layout checks. Timings exclude disk reads and process startup.
 
-This single-window prototype edits UTF-8 text. Select a word and press Command-Shift-L to edit matches. Tab and Shift-Tab indent and outdent selected lines. Command-/ toggles comments based on the filename extension. Unknown extensions default to //.
+## Quick start
 
-Large files are experimental. The line index is rebuilt on each edit.
+- Command-N opens a tab. Command-O opens files. Double-click a file in the right tree to open it. Command-B hides the tree.
+- Select a word, then Command-Shift-L to edit every match. Command-D adds the next match. Option-click adds cursors. Option-drag selects a column. Escape returns to one cursor.
+- Tab and Shift-Tab adjust selected lines. Command-/ toggles comments. See Code for line commands.
+- Edit includes regex replacement, transforms, encoding and line endings. View includes syntax colors, invisible characters, zoom and Markdown preview.
+- Quit preserves drafts by default. Command-W closes a tab and prompts for unsaved changes. Settings controls session recovery and indentation.
+
+## Beta limitations
+
+Drafts are stored locally as plain text in ~/Library/Application Support/MyTextEditor/session.json. Session restoration and file reading are synchronous. Large files, large match sets and offline network volumes can cause delays. Highlighting uses visible-range regex rules. Markdown preview supports basic formatting. Mixed line endings are normalized on save. Test encoding conversions on copies first. External changes are checked on app activation for the current file and before writing.
